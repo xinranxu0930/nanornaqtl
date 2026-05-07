@@ -363,7 +363,7 @@ def save_results(final_df, reads_dict, output_prefix, modification_type, strand,
     return sites_file, reads_dict_file
 
 
-def main():
+def main(args=None):
     parser = argparse.ArgumentParser(
         description="计算修饰位点的修饰率 - 按染色体并行优化版本",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -385,7 +385,7 @@ def main():
     parser.add_argument("-o", "--output_prefix", required=True, help="输出文件前缀")
     parser.add_argument("-s", "--strand", required=True, choices=["+", "-"], help="链方向")
     parser.add_argument("-m", "--modification_type", required=True,
-                       choices=["m6A", "m5C", "pseU", "inosine"], help="修饰类型")
+                       choices=["m6A", "m5C", "pseU", "inosine", "2OmeA", "2OmeC", "2OmeU", "2OmeG"], help="修饰类型")
     parser.add_argument("-r", "--min_rate", type=float, default=0.1, 
                        help="最小修饰率 (默认: 0.1)")
     parser.add_argument("-c", "--min_cov", type=int, default=5, 
@@ -395,7 +395,7 @@ def main():
     parser.add_argument("-t", "--threads", type=int, default=4,
                        help="线程数 (默认: 4, 最大有效值: 22)")
     
-    args = parser.parse_args()
+    args = parser.parse_args(args)
     
     try:
         sites_file, reads_dict_file = process_modifications(

@@ -21,40 +21,8 @@ def extract_inosine_motif(seq, idx, strand):
         return get_reverse_complementary_sequence(seq[idx - 1 : idx + 2])
 
 
-def extract_m5C_motif_3bp(seq, idx, strand):
-    """提取m5C 3bp motif (CHH/CHG)"""
-    if strand == "+":
-        return seq[idx : idx + 3]
-    else:
-        return get_reverse_complementary_sequence(seq[idx - 2 : idx + 1])
-
-
-def extract_m5C_motif_2bp(seq, idx, strand):
-    """提取m5C 2bp motif (CG)"""
-    if strand == "+":
-        return seq[idx : idx + 2]
-    else:
-        return get_reverse_complementary_sequence(seq[idx - 1 : idx + 1])
-
-
-def extract_pseU_pus1_motif(seq, idx, strand):
-    """提取pseU pus1 motif"""
-    if strand == "+":
-        return seq[idx - 2 : idx + 1]
-    else:
-        return get_reverse_complementary_sequence(seq[idx : idx + 3])
-
-
-def extract_pseU_pus4_motif(seq, idx, strand):
-    """提取pseU pus4 motif"""
-    if strand == "+":
-        return seq[idx - 2 : idx + 4]
-    else:
-        return get_reverse_complementary_sequence(seq[idx - 3 : idx + 3])
-
-
-def extract_pseU_pus7_motif(seq, idx, strand):
-    """提取pseU pus7 motif"""
+def extract_pseU_motif(seq, idx, strand):
+    """提取pseU motif"""
     if strand == "+":
         return seq[idx - 2 : idx + 3]
     else:
@@ -75,24 +43,19 @@ def classify_motif_simple(match, region):
 
 
 def classify_m5C_motif(match, region, pattern_index):
-    """m5C motif分类"""
-    if len(match.group()) == 3 and match.group()[2] in "ATC":
-        return "CHH"
-    elif len(match.group()) == 3 and match.group()[2] == "G":
-        return "CHG"
+    if pattern_index == 0:
+        return "NSUN6"
     else:
-        return "CG"
+        return "NSUN2"
 
 
 def classify_pseU_motif(match, region, pattern_index):
-    """pseU motif分类"""
     if pattern_index == 0:
-        return "pus4"
+        return "TRUB1"
     elif pattern_index == 1:
-        return "pus7"
+        return "PUS7_type1"
     else:
-        return "pus1"
-
+        return "PUS7_type2"       
 
 def find_position(cigar_tuples, read_start, target_index):
     # op:M0 I1 N3 D2 S4
@@ -127,6 +90,8 @@ def process_single_read(read, mod_threshold, min_qscore, min_mapq, strand, mod_t
     read_id = read.query_name
     read_chr = read.reference_name
     read_seq = read.query_sequence
+    if read_seq is None:
+        return results
     read_qscore = read.query_qualities
 
     # read筛选:确保read中含有修饰信息
@@ -161,18 +126,23 @@ def process_single_read(read, mod_threshold, min_qscore, min_mapq, strand, mod_t
             # motif模式
             motif = None
             motif_classification = ""
-            for i, (pattern, extractor) in enumerate(
-                zip(motif_info["patterns"], motif_info["extractors"])
-            ):
-                motif_region = extractor(read_seq, tup[0], strand)
-                match = pattern.match(motif_region)
-                if match:
-                    motif = motif_info["classifier"](match, motif_region)
-                    if "classifier2" in motif_info:
-                        motif_classification = motif_info["classifier2"](
-                            match, motif_region, i
-                        )
-                    break
+            if motif_info.get("m5C_check"):
+                motif, motif_classification = check_m5C_motif(
+                    read_seq, tup[0], strand, motif_info
+                )
+            else:
+                for i, (pattern, extractor) in enumerate(
+                    zip(motif_info["patterns"], motif_info["extractors"])
+                ):
+                    motif_region = extractor(read_seq, tup[0], strand)
+                    match = pattern.match(motif_region)
+                    if match:
+                        motif = motif_info["classifier"](match, motif_region)
+                        if "classifier2" in motif_info:
+                            motif_classification = motif_info["classifier2"](
+                                match, motif_region, i
+                            )
+                        break
             if not motif:
                 continue
         
@@ -292,7 +262,53 @@ def get_read_modify_parallel(
     return final_set
 
 
-if __name__ == "__main__":
+def check_m5C_motif(read_seq, idx, strand, motif_info):
+    seq_len = len(read_seq)
+    
+    # 确认修饰位点本身是C(正链)或G(负链)
+    if strand == "+" and read_seq[idx] != "C":
+        return None, ""
+    if strand == "-" and read_seq[idx] != "G":
+        return None, ""
+    
+    # 检查NSUN6 (CTCCA)
+    if strand == "+":
+        left = idx - 2
+        right = idx + 3  # 取5bp
+        if left >= 0 and right <= seq_len:
+            region = read_seq[left:right]
+            match = motif_info["patterns"][0].match(region)
+            if match:
+                return region, "NSUN6"
+    else:
+        left = idx - 2
+        right = idx + 3
+        if left >= 0 and right <= seq_len:
+            region = get_reverse_complementary_sequence(read_seq[left:right])
+            match = motif_info["patterns"][0].match(region)
+            if match:
+                return get_reverse_complementary_sequence(region), "NSUN6"
+    
+    # 检查NSUN2
+    left = max(0, idx - 5)
+    right = min(seq_len, idx + 6)
+    
+    if strand == "+":
+        region = read_seq[left:right]
+    else:
+        region = get_reverse_complementary_sequence(read_seq[left:right])
+    
+    if len(region) < 3:  # 太短没意义
+        return None, ""
+    
+    gc_count = sum(1 for b in region if b in "GCgc")
+    if gc_count / len(region) >= 0.87:
+        return region, "NSUN2"
+    
+    return None, ""
+
+
+def main(args=None):
     parser = argparse.ArgumentParser(
         description="区分正负链,获取修饰位点",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -310,8 +326,8 @@ if __name__ == "__main__":
         "-m",
         "--mod_type",
         type=str,
-        choices=["m6A", "inosine", "m5C", "pseU"],
-        help="Modification Type.(4 types: m6A, inosine(A to I), m5C, pseU(pseudouridine))",
+        choices=["m6A", "inosine", "m5C", "pseU", "2OmeA", "2OmeC", "2OmeU", "2OmeG"],
+        help="Modification Type.(4 types: m6A, inosine(A to I), m5C, pseU(pseudouridine), 2OmeA, 2OmeC, 2OmeU, 2OmeG)",
     )
     parser.add_argument(
         "-f",
@@ -346,13 +362,13 @@ if __name__ == "__main__":
         help="Motif Context.\nIf not provided, the base context will be used.",
         action="store_true",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(args)
 
     try:
         # 修饰类型配置 - 使用普通函数以支持多进程pickle
         inosine_base_dict = {"+": "A", "-": "T"}
         inosine_motif_info = {
-            "patterns": [re.compile(r"TA[GT]")],
+            "patterns": [re.compile(r"[ACT]AG")],
             "extractors": [extract_inosine_motif],
             "classifier": classify_motif_simple,
         }
@@ -360,31 +376,25 @@ if __name__ == "__main__":
         m5C_base_dict = {"+": "C", "-": "G"}
         m5C_motif_info = {
             "patterns": [
-                re.compile(r"C[ATC][ATC]"),  # CHH
-                re.compile(r"C[ATC]G"),  # CHG
-                re.compile(r"CG"),  # CG
+                re.compile(r"CTCCA"),
             ],
-            "extractors": [
-                extract_m5C_motif_3bp,  # CHH
-                extract_m5C_motif_3bp,  # CHG
-                extract_m5C_motif_2bp,  # CG
-            ],
+            "m5C_check": True,
             "classifier": classify_motif_simple,
             "classifier2": classify_m5C_motif,
         }
 
         pseU_base_dict = {"+": "T", "-": "A"}
         pseU_motif_info = {
-            "patterns": [
-                re.compile(r"GTTC[ATCG]A"),  # pus4 (索引 0)
-                re.compile(r"TGTA[AG]"),  # pus7 (索引 1)
-                re.compile(r"[ACT][AG]T"),  # pus1 (索引 2)
-            ],
-            "extractors": [
-                extract_pseU_pus1_motif,
-                extract_pseU_pus4_motif,
-                extract_pseU_pus7_motif,
-            ],
+        "patterns": [
+            re.compile(r"GTTC[ATCG]"),  # TRUB1: GUΨCN (索引 0)
+            re.compile(r"T[ATCG]TA[AG]"),  # PUS7_type1: UNΨAR (索引 1)
+            re.compile(r"TGT[GT]G"),  # PUS7_type2: UGΨKG (索引 2)
+        ],
+        "extractors": [
+            extract_pseU_motif,  # 三个都用同一个5bp extractor
+            extract_pseU_motif,
+            extract_pseU_motif,
+        ],
             "classifier": classify_motif_simple,
             "classifier2": classify_pseU_motif,
         }
@@ -402,6 +412,10 @@ if __name__ == "__main__":
             "inosine": ("A", strand_dict[args.strand], 17596),
             "m5C": ("C", strand_dict[args.strand], "m"),
             "pseU": ("T", strand_dict[args.strand], 17802),
+            "2OmeA": ("A", strand_dict[args.strand], 69426),
+            "2OmeC": ("C", strand_dict[args.strand], 19228),
+            "2OmeU": ("T", strand_dict[args.strand], 19227),
+            "2OmeG": ("G", strand_dict[args.strand], 19229),
         }
         mod_info_summary = {
             "m6A": m6A_motif_info,
@@ -414,9 +428,17 @@ if __name__ == "__main__":
             "inosine": inosine_base_dict,
             "m5C": m5C_base_dict,
             "pseU": pseU_base_dict,
+            "2OmeA": {"+": "A", "-": "T"},
+            "2OmeC": {"+": "C", "-": "G"},
+            "2OmeU": {"+": "T", "-": "A"},
+            "2OmeG": {"+": "G", "-": "C"},
         }
 
         # 执行并行处理
+        ome_types = {"2OmeA", "2OmeC", "2OmeU", "2OmeG"}
+        if args.motif and args.mod_type in ome_types:
+            print(f"\n⚠️  警告: {args.mod_type} 只支持base模式，不支持motif模式，已自动切换为base模式")
+            args.motif = False
         if args.motif:
             n = f"_{args.mod_type}_motif"
             read_mod_set = get_read_modify_parallel(
@@ -460,3 +482,7 @@ if __name__ == "__main__":
         import traceback
         traceback.print_exc()
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

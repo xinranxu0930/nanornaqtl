@@ -30,25 +30,28 @@ def count_haplotype(
     # snp_file_dict snp位点信息 int(pos0): rsid;A1;A2;MAF
     snp_bases = {}
     # snp_bases 存放的是snp位点 [pos0]:{read1:"A",read2:"A",read3:"T"}
+    snp_pos_set = set(snp_file_dict.keys())
+    if len(snp_pos_set) == 0:
+        return None
+    region_start = min(snp_pos_set)
+    region_end = max(snp_pos_set) + 1
+
     with pysam.AlignmentFile(bamfile, "rb") as samfile:
         for pileupcolumn in samfile.pileup(
-            chrom,
-            0,
-            end,
+            chrom, region_start, region_end,
             min_base_quality=base_minQ,
             stepper="samtools",
-            max_depth=5000000,
+            max_depth=50000,
+            truncate=True,
         ):
             base_pos = pileupcolumn.reference_pos
-            ## 处理snp位点的情况
-            # 1判断位置是否是snp
-            if base_pos in snp_file_dict:
-                # 2判断是否是杂合子位点
-                seqs = [i.upper() for i in pileupcolumn.get_query_sequences()]
-                if len(set([seq for seq in seqs if seq])) > 1:
-                    snp_bases[base_pos] = {
-                        i: j for i, j in zip(pileupcolumn.get_query_names(), seqs)
-                    }
+            if base_pos not in snp_pos_set:
+                continue
+            seqs = [i.upper() for i in pileupcolumn.get_query_sequences()]
+            if len(set([seq for seq in seqs if seq])) > 1:
+                snp_bases[base_pos] = {
+                    i: j for i, j in zip(pileupcolumn.get_query_names(), seqs)
+                }
     if len(snp_bases) == 0:
         print(f"{chrom} {strand}中,没有杂合的snp被read覆盖")
         return None
@@ -148,7 +151,6 @@ def analyze_single_snp(A1_counts, A2_counts, min_coverage=10, n_samples=1000):
     
     对2×K列联表进行贝叶斯检验，计算：
     - bayes_factor: 贝叶斯因子（H1:关联 vs H0:独立）
-    - posterior_prob: P(π₁ ≠ π₂ | data)，分布差异的后验概率
     - TVD_beta: Total Variation Distance，效应大小
     - TVD_se: TVD的后验标准差
     - dominant_shift: 主要变化方向描述
@@ -172,6 +174,8 @@ def analyze_single_snp(A1_counts, A2_counts, min_coverage=10, n_samples=1000):
     
     # 检查覆盖度
     if total_coverage < min_coverage:
+        return None
+    if n_A1 < min_coverage / 2 or n_A2 < min_coverage / 2:
         return None
     
     # 检查是否至少有2种isoform
@@ -203,11 +207,6 @@ def analyze_single_snp(A1_counts, A2_counts, min_coverage=10, n_samples=1000):
     TVD_beta = np.mean(TVD_samples)
     TVD_se = np.std(TVD_samples)
     
-    # ========== 3. 计算后验概率 ==========
-    # P(π₁ ≠ π₂) 用TVD > 小阈值来近似
-    # 这里用一个很小的阈值，表示"实质性差异"
-    posterior_prob = np.mean(TVD_samples > 0.01)
-    
     # ========== 4. 计算贝叶斯因子 ==========
     bf = compute_independence_bf_2xK(A1_counts, A2_counts)
 
@@ -224,7 +223,6 @@ def analyze_single_snp(A1_counts, A2_counts, min_coverage=10, n_samples=1000):
     
     return {
         "bayes_factor": bf,
-        "posterior_prob": posterior_prob,
         "TVD_beta": TVD_beta,
         "TVD_se": TVD_se,
         "dominant_shift": dominant_shift,
@@ -247,7 +245,7 @@ def compute_independence_bf_2xK(A1_counts, A2_counts):
     N = n_A1 + n_A2
     
     # 使用 Jeffreys prior: Dirichlet(0.5, ..., 0.5)
-    alpha = 0.5
+    alpha = 1.0
     
     # H1: 独立的 Dirichlet-Multinomial
     log_p_h1 = (
@@ -268,16 +266,57 @@ def compute_independence_bf_2xK(A1_counts, A2_counts):
     return np.exp(np.clip(log_bf, -700, 700))
 
 
-def compute_g_test(A1_counts, A2_counts):
-    """G检验"""
+def compute_g_test(A1_counts, A2_counts, n_permutations=10000, random_state=None):
+    """
+    G检验。当任何期望频数<5或存在0计数时，自动切换到Monte Carlo置换检验。
+    """
     contingency_table = np.array([A1_counts, A2_counts])
     try:
         g_stat, g_pvalue, dof, expected = stats.chi2_contingency(
             contingency_table, lambda_="log-likelihood"
         )
+        # 检查渐近近似的有效性
+        if np.any(expected < 5) or np.any(contingency_table == 0):
+            # 切换到Monte Carlo permutation
+            g_pvalue = monte_carlo_g_test(
+                contingency_table, g_stat, n_permutations, random_state
+            )
         return g_pvalue
     except ValueError:
         return np.nan
+
+
+def monte_carlo_g_test(observed, observed_g, n_permutations, random_state):
+    """
+    Monte Carlo置换检验：在边际固定的零假设下，重抽样计算G统计量分布。
+    """
+    rng = np.random.default_rng(random_state)
+    row_sums = observed.sum(axis=1)
+    col_sums = observed.sum(axis=0)
+    n_total = observed.sum()
+    
+    # 零假设下的期望概率
+    p_null = col_sums / n_total
+    
+    count_extreme = 0
+    for _ in range(n_permutations):
+        # 在H0下，每行从multinomial(row_sum, p_null)采样
+        sim_row1 = rng.multinomial(row_sums[0], p_null)
+        sim_row2 = rng.multinomial(row_sums[1], p_null)
+        sim_table = np.vstack([sim_row1, sim_row2])
+        
+        # 计算模拟G统计量（避免log(0)）
+        try:
+            sim_g, _, _, _ = stats.chi2_contingency(
+                sim_table, lambda_="log-likelihood"
+            )
+            if sim_g >= observed_g:
+                count_extreme += 1
+        except ValueError:
+            continue
+    
+    # 加1平滑，避免p=0
+    return (count_extreme + 1) / (n_permutations + 1)
 
 
 def get_dominant_shift(diff_mean):
@@ -328,7 +367,6 @@ def process_all_data_simple(df, min_coverage, n_samples):
     
     # 初始化结果列
     bf_list = []
-    posterior_prob_list = []
     TVD_beta_list = []
     TVD_se_list = []
     dominant_shift_list = []
@@ -354,14 +392,12 @@ def process_all_data_simple(df, min_coverage, n_samples):
         
         if result is None:
             bf_list.append(np.nan)
-            posterior_prob_list.append(np.nan)
             TVD_beta_list.append(np.nan)
             TVD_se_list.append(np.nan)
             dominant_shift_list.append(np.nan)
             g_pvalue_list.append(np.nan)
         else:
             bf_list.append(result["bayes_factor"])
-            posterior_prob_list.append(result["posterior_prob"])
             TVD_beta_list.append(result["TVD_beta"])
             TVD_se_list.append(result["TVD_se"])
             dominant_shift_list.append(result["dominant_shift"])
@@ -370,7 +406,6 @@ def process_all_data_simple(df, min_coverage, n_samples):
     # 构建结果DataFrame
     result_df = df.copy()
     result_df["bayes_factor"] = bf_list
-    result_df["posterior_prob"] = posterior_prob_list
     result_df["TVD_beta"] = TVD_beta_list
     result_df["TVD_se"] = TVD_se_list
     result_df["dominant_shift"] = dominant_shift_list
@@ -392,7 +427,7 @@ def process_all_data_simple(df, min_coverage, n_samples):
     return result_df
 
 
-if __name__ == "__main__":
+def main(args=None):
     parser = argparse.ArgumentParser(
         description="Nanopore direct RNA data call 3auQTL and iuQTL."
     )
@@ -400,7 +435,7 @@ if __name__ == "__main__":
     parser.add_argument("--snp_info", type=str, help="processed snp pkl file path")
     parser.add_argument("-o", "--outdirpre", type=str, help="outdir and pre")
     parser.add_argument(
-        "-f", "--read_overlap_file", type=str, help="read2apa(*_APA_result.csv) or read2isoform(OUT.transcript_model_reads.tsv.gz) overlap file path"
+        "-f", "--read_overlap_file", type=str, help="read2apa(*_APAread.csv) or read2isoform(OUT.transcript_model_reads.tsv.gz) overlap file path"
     )
     parser.add_argument("-c", "--chrom", type=str, help="chromosome")
     parser.add_argument("-s", "--strand", type=str, help="different strand processing")
@@ -420,12 +455,12 @@ if __name__ == "__main__":
         help="最小总覆盖度(default=8)",
     )
     parser.add_argument(
-        "--mcmc_samples",
+        "--n_samples",
         type=int,
         default=2000,
-        help="MCMC采样数(default=2000)",
+        help="蒙特卡洛采样数(default=2000)",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(args)
 
     output_path = (
         f"{args.outdirpre}_{args.molecular_type}_haplotype_{args.chrom}_{args.strand}_tmp.csv"
@@ -434,8 +469,8 @@ if __name__ == "__main__":
     base_minQ = args.min_qscore - 1 if args.min_qscore != 0 else 0
 
     if args.molecular_type == "APA":
-        overlap_df = pd.read_csv(args.read_overlap_file, usecols = ['readID','APA_type'])
-        df_dict = dict(zip(overlap_df["readID"], overlap_df["APA_type"]))  # readid:APA
+        overlap_df = pd.read_csv(args.read_overlap_file, usecols=['read_id', 'PAS_cluster_id'])
+        df_dict = dict(zip(overlap_df["read_id"], overlap_df["PAS_cluster_id"]))  # readid:PAS_cluster_id
     else:
         overlap_df = pd.read_csv(args.read_overlap_file, sep="\t", compression="gzip")
         overlap_df.columns = ["readID", "isoformID"]
@@ -484,7 +519,7 @@ if __name__ == "__main__":
     )
     if len(haplotype_df) != 0:
         df = haplotype_df.sort_values(by=["chrom", "snp_pos_1base"])
-        df = process_all_data_simple(df, args.min_coverage, args.mcmc_samples)
+        df = process_all_data_simple(df, args.min_coverage, args.n_samples)
         if df is None:
             print(
                 f"{args.chrom} {args.strand}中的SNP没有足够的read覆盖度，无法进行统计"
@@ -493,3 +528,6 @@ if __name__ == "__main__":
         df = df.reset_index(drop=True)
         df.to_csv(output_path, index=None)
         print(f"{output_path}已保存")
+
+if __name__ == "__main__":
+    main()

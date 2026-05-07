@@ -7,9 +7,8 @@
 import os
 import sys
 import argparse
-import subprocess
 import pandas as pd
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import time
 
 
@@ -22,7 +21,7 @@ def setup_argparse():
     # 必需参数
     parser.add_argument(
         "-b", "--bam", type=str, required=True,
-        help="BAM文件路径 (例如: *_calls_sorted_map.bam)"
+        help="BAM文件路径 (例如: *_map.sorted.bam)"
     )
     parser.add_argument(
         "--snp_info", type=str, required=True, 
@@ -34,7 +33,7 @@ def setup_argparse():
     )
     parser.add_argument(
         "-csv", "--polya_csv", type=str, required=True,
-        help="*_polyAlen_result.csv路径"
+        help="*_APAread.csv路径，由nanornaqtl pheno polyA得到的结果",
     )
     parser.add_argument(
         "--geno_size", type=str, required=True,
@@ -51,10 +50,6 @@ def setup_argparse():
         help="最小总覆盖度 (默认: 8)"
     )
     parser.add_argument(
-        "--mcmc_samples", type=int, default=2000, 
-        help="MCMC采样数 (默认: 2000)"
-    )
-    parser.add_argument(
         "--threads", type=int, default=4, 
         help="并行线程数 (默认: 4)"
     )
@@ -68,8 +63,8 @@ def setup_argparse():
 
 def get_bam_files(base_bam_path):
     """获取正负链BAM文件路径"""
-    plus_strand_bam = base_bam_path.replace(".bam", "0.bam")
-    minus_strand_bam = base_bam_path.replace(".bam", "16.bam")
+    plus_strand_bam = base_bam_path.replace("_map.sorted.bam", "_map0.sorted.bam")
+    minus_strand_bam = base_bam_path.replace("_map.sorted.bam", "_map16.sorted.bam")
 
     if not os.path.exists(plus_strand_bam):
         raise FileNotFoundError(f"正链BAM文件不存在: {plus_strand_bam}")
@@ -103,23 +98,14 @@ def generate_tasks(args):
 def run_single_task(task_info):
     """
     运行单个polyA QTL分析任务
-    
-    Args:
-        task_info: (chrom, strand, bam_file, args)
-    
-    Returns:
-        tuple: (task_id, success, output_file_or_error)
     """
     chrom, strand, bam_file, args = task_info
     task_id = f"{chrom}_{strand}"
     
     try:
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        callplqtl_script = os.path.join(current_dir, "callplQTL.py")
+        from nanornaqtl.scripts.callplQTL import main as callplqtl_main
         
-        # 构建命令
-        cmd = [
-            "python", callplqtl_script,
+        cmd_args = [
             "-b", bam_file,
             "--snp_info", args.snp_info,
             "-o", args.output_prefix,
@@ -129,23 +115,16 @@ def run_single_task(task_info):
             "--geno_size", args.geno_size,
             "-q", str(args.min_qscore),
             "--min_coverage", str(args.min_coverage),
-            "--mcmc_samples", str(args.mcmc_samples)
         ]
         
-        # 执行命令
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        callplqtl_main(cmd_args)
         
-        if result.returncode == 0:
-            # 构建预期输出文件路径
-            output_file = f"{args.output_prefix}_polyAlen_haplotype_{chrom}_{strand}_tmp.csv"
-            
-            if os.path.exists(output_file):
-                return task_id, True, output_file
-            else:
-                return task_id, False, "输出文件不存在"
+        output_file = f"{args.output_prefix}_polyAlen_haplotype_{chrom}_{strand}_tmp.csv"
+        
+        if os.path.exists(output_file):
+            return task_id, True, output_file
         else:
-            error_msg = result.stderr[:200] if result.stderr else "未知错误"
-            return task_id, False, error_msg
+            return task_id, False, "输出文件不存在"
             
     except Exception as e:
         return task_id, False, str(e)
@@ -164,7 +143,7 @@ def parallel_run(tasks, n_threads):
     print(f"使用 {n_threads} 个线程并行处理 {len(tasks)} 个任务...")
     print("-" * 50)
     
-    with ThreadPoolExecutor(max_workers=n_threads) as executor:
+    with ProcessPoolExecutor(max_workers=n_threads) as executor:
         future_to_task = {
             executor.submit(run_single_task, task): f"{task[0]}_{task[1]}"
             for task in tasks
@@ -251,10 +230,9 @@ def merge_results(successful_files, output_prefix, keep_tmp):
     return final_output
 
 
-def main():
-    """主函数"""
+def main(args=None):
     parser = setup_argparse()
-    args = parser.parse_args()
+    args = parser.parse_args(args)
     
     print("=" * 50)
     print("polyA尾长QTL并行分析")
@@ -268,13 +246,6 @@ def main():
         if not os.path.exists(file_path):
             print(f"错误: 输入文件不存在: {file_path}")
             sys.exit(1)
-    
-    # 验证callplQTL.py脚本
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    callplqtl_script = os.path.join(current_dir, "callplQTL.py")
-    if not os.path.exists(callplqtl_script):
-        print(f"错误: 脚本文件不存在: {callplqtl_script}")
-        sys.exit(1)
     
     # 验证BAM文件
     try:
@@ -296,7 +267,6 @@ def main():
         n_threads = n_tasks
     
     print(f"总任务数: {n_tasks}")
-    print(f"MCMC采样数: {args.mcmc_samples}")
     print(f"最小覆盖度: {args.min_coverage}")
     print("-" * 50)
     
@@ -326,9 +296,9 @@ def main():
                 print(f"  总SNP数: {len(final_df)}")
                 print(f"  染色体数: {final_df['chrom'].nunique()}")
                 
-                if 'BF' in final_df.columns:
-                    sig_bf3 = len(final_df[final_df['BF'] > 3])
-                    sig_bf10 = len(final_df[final_df['BF'] > 10])
+                if 'bayes_factor' in final_df.columns:
+                    sig_bf3 = len(final_df[final_df['bayes_factor'] > 3])
+                    sig_bf10 = len(final_df[final_df['bayes_factor'] > 10])
                     print(f"  BF>3的候选QTL: {sig_bf3}")
                     print(f"  BF>10的候选QTL: {sig_bf10}")
                 

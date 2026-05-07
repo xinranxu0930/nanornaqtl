@@ -8,28 +8,30 @@ A comprehensive toolkit for molecular phenotyping and QTL analysis using Nanopor
 
 ## Introduction
 
-**nanornaqtl** is an analysis tool specifically designed for Nanopore direct RNA sequencing data, used to identify multiple RNA molecular phenotypes and perform population-level QTL (Quantitative Trait Loci) analysis. This tool is particularly suitable for analyzing pooled samples (sequencing of multiple mixed individuals), with all analyses performed at the read level.
+**nanornaqtl** is an analysis tool specifically designed for Nanopore direct RNA sequencing data, supporting both standard Nanopore direct RNA-seq (poly(A)-enriched) and Nanopore direct total RNA-seq (covering both mRNA and non-coding RNA). It is used to identify multiple RNA molecular phenotypes and perform population-level QTL (Quantitative Trait Loci) analysis. This tool is particularly suitable for analyzing pooled samples (sequencing of multiple mixed individuals), with all analyses performed at the read level.
+
 
 ### Main Features
 
-- **8 Types of Molecular Phenotype Identification** 📊:
-  - RNA modification sites: m6A, m5C, pseudouridine (pseU), inosine
-  - polyA tail length
+- **12 Types of Molecular Phenotype Identification** 📊:
+  - RNA modification sites: m6A, m5C, pseudouridine (pseU), inosine, 2'-O-methylation (2OmeA / 2OmeC / 2OmeU / 2OmeG)
+  - poly(A) tail length and alternative polyadenylation site (APA)
   - Intron retention rate
-  - Alternative polyadenylation site (APA)
   - Transcript isoform
 
-- **8 Types of QTL Analysis** 🧪:
-  - Modification QTL (m6A, m5C, pseU, inosine)
+- **12 Types of QTL Analysis** 🧪:
+  - Modification QTL (m6A, m5C, pseU, inosine, 2'-O-methylation)
   - APA usage pattern QTL
   - Isoform usage pattern QTL
-  - PolyA tail length QTL
+  - poly(A) tail length QTL
   - Intron retention rate QTL
 
 ### Features ✨
 
+- **Support for both direct RNA-seq and direct total RNA-seq**: Optional RNA type classification (mRNA / ncRNA / unknown) for total RNA data
 - **Read-level analysis**: Suitable for population-level analysis of pooled samples
 - **Bayesian statistical methods**: More robust for uneven coverage in Nanopore data
+- **5' end-based read integrity assessment**: Optional degradation detection to flag truncated reads
 - **Parallel processing**: Supports multi-threading acceleration with chromosome-based parallel processing
 - **Flexible parameter settings**: Customizable quality thresholds, coverage requirements, etc.
 
@@ -127,7 +129,7 @@ dorado download --model all
 dorado download --model dna_r10.4.1_e8.2_400bps_hac@v4.1.0
 ```
 
-**If polyA tail length analysis is needed**:
+**If APA or polyA tail length analysis is needed**:
 
 ```bash
 dorado basecaller \
@@ -141,48 +143,11 @@ dorado basecaller \
 
 ---
 
-## Quick Start
-
-Here is a complete analysis workflow example:
-
-```bash
-# 1. Data preprocessing
-nanornaqtl prep \
-  -b raw_output.bam \
-  -p sample01 \
-  -o ./work_dir \
-  -t 8 \
-  -q 10
-
-# 2. Identify m6A modification sites
-nanornaqtl pheno m6A \
-  -b sample01_calls_sorted_map.bam \
-  -p sample01_m6A \
-  -o ./work_dir \
-  -t 20 \
-  -f hg19.fa \
-  --motif \
-  --metaPlotR
-
-# 3. Perform m6A QTL analysis
-nanornaqtl qtl m6A \
-  -b sample01_calls_sorted_map.bam \
-  --snp_info snp_info.txt \
-  -p sample01_m6A_qtl \
-  -o ./work_dir \
-  --modification_csv sample01_m6A_sites_result.csv \
-  --read_mod_dict sample01_m6A_reads_final.pkl \
-  --geno_size hg19.chrom.sizes \
-  -t 20
-```
-
----
-
 ## Detailed Usage Instructions
 
 ### 1. prep - Data Preprocessing
 
-**Function**: Filter unmapped reads from raw BAM file, generate FASTQ and strand-separated BAM files for mapped reads.
+**Function**: Filter mapped reads from Dorado basecall BAM. Supports MAPQ / read length / sequencing quality filtering, optional RNA type classification (mRNA / ncRNA / unknown) based on gene annotation, and optional 5' end-based degradation detection.
 
 **Input**:
 - Raw BAM file output from Dorado (no preprocessing required)
@@ -193,39 +158,48 @@ nanornaqtl qtl m6A \
 nanornaqtl prep \
   -b <basecall_bam> \
   -p <output_prefix> \
-  -o <output_dir> \
   -t <threads> \
-  -q <min_mapq>
+  -q <min_mapq> \
+  -l <min_read_length> \
+  --min_qscore <min_qscore> \
+  [--RNA_classification -g <gtf>] \
+  [--filter_degraded --tss_window 50 --tss_min_count 3]
 ```
 
 **Parameter explanation**:
 
 | Parameter | Description | Default |
 |------|------|--------|
-| `-b, --bam` | Input raw BAM file path | Required |
-| `-p, --prefix` | Output file prefix name | Required |
-| `-o, --output_dir` | Directory for all output files, will be created if not exists | Required |
+| `-b, --basecall_bam` | Input Dorado basecall BAM file | Required |
+| `-p, --dir_pre` | Output prefix (can include path) | Required |
 | `-t, --threads` | Number of threads | 4 |
-| `-q, --min_mapq` | Minimum read mapping quality score | 0 |
+| `-q, --min_mapq` | Minimum read mapping quality (MAPQ) score | 0 |
+| `-l, --min_read_length` | Minimum read length | 0 |
+| `--min_qscore` | Minimum read-level sequencing quality score (from Dorado `qs` tag) | 0 |
+| `--RNA_classification` | Enable RNA type classification (requires `-g`) | off |
+| `-g, --gtf` | Gene annotation file (GTF/GFF) for RNA type classification | None |
+| `--filter_degraded` | [BETA] Enable 5' end-based degradation analysis | off |
+| `--tss_window` | Window size for peak detection (bp) | 50 |
+| `--tss_min_count` | Minimum fixed read count for peak calling | 3 |
 
 **Output files**:
 
-- `<prefix>_calls_sorted_map.bam`: Merged BAM of mapped reads
-- `<prefix>_calls_sorted_map0.bam`: Plus strand BAM (flag=0)
-- `<prefix>_calls_sorted_map16.bam`: Minus strand BAM (flag=16)
-- `<prefix>_calls_sorted_map.fastq`: FASTQ of mapped reads
-- Corresponding `.bai` index files
+Base output (always generated):
+- `<prefix>_map.sorted.bam` / `.bai`: All mapped reads
+- `<prefix>_map[0/16].sorted.bam` / `.bai`: Strand-separated BAM (flag=0 / flag=16)
+- `<prefix>_map.fastq`: FASTQ of mapped reads
 
-**Example**:
+With `--RNA_classification` enabled (additional 7 BAMs):
+- `<prefix>_mRNA_map[0/16].sorted.bam` / `.bai`
+- `<prefix>_mRNA_map.sorted.bam` / `.bai`
+- `<prefix>_ncRNA_map[0/16].sorted.bam` / `.bai` (with `RT:Z:<biotype>` tag)
+- `<prefix>_ncRNA_map.sorted.bam` / `.bai`
+- `<prefix>_unknown_map.sorted.bam` / `.bai`
 
-```bash
-nanornaqtl prep \
-  -b raw_output.bam \
-  -p sample01 \
-  -o ./work_dir \
-  -t 8 \
-  -q 10
-```
+With `--filter_degraded` enabled (additional 3 TSV):
+- `<prefix>_degradation_detail.tsv`: Per-read 5' end label
+- `<prefix>_degradation_peaks.tsv`: Peak summary
+- `<prefix>_degraded_read_list.txt`: Non-intact read IDs
 
 ---
 
@@ -252,7 +226,7 @@ nanornaqtl pheno m6A \
 
 | Parameter | Description | Default |
 |------|------|--------|
-| `-b, --bam` | map.bam file path from prep step (`*_map.bam`) | Required |
+| `-b, --bam` | map.bam file path from prep step (`*_map.sorted.bam`) | Required |
 | `-o, --output_dir` | Output file directory, will be created if not exists | Required |
 | `-p, --prefix` | Output file prefix name | Required |
 | `-t, --threads` | Number of threads | 4 |
@@ -263,7 +237,7 @@ nanornaqtl pheno m6A \
 | `--min_rate` | Minimum modification rate | 0.1 |
 | `--min_cov` | Minimum coverage for modification site | 5 |
 | `--motif` | Enable motif filtering (DRACH: `[GAT][GA]AC[ATC]`) | False |
-| `--motifPaint` | Enable motif plot generation | False |
+| `--motifPaint` | Enable motif logo plot generation (one plot per motif subtype when applicable) | False |
 | `--metaPlotR` | Generate bed file for [metaPlotR](https://github.com/olarerin/metaPlotR) | False |
 
 **Output files**:
@@ -281,28 +255,6 @@ nanornaqtl pheno m6A \
 | `cov` | Total coverage |
 | `mod_rate` | Modification rate |
 | `motif` | Motif sequence (if --motif enabled) |
-
-**Example**:
-
-```bash
-# With motif filtering
-nanornaqtl pheno m6A \
-  -b sample01_calls_sorted_map.bam \
-  -p sample01_m6A \
-  -o ./work_dir \
-  -t 20 \
-  -f hg19.fa \
-  --motif \
-  --metaPlotR
-
-# Without motif filtering
-nanornaqtl pheno m6A \
-  -b sample01_calls_sorted_map.bam \
-  -p sample01_m6A \
-  -o ./work_dir \
-  -f hg19.fa \
-  -t 20
-```
 
 ---
 
@@ -326,27 +278,14 @@ nanornaqtl pheno m5C \
 **Parameters**: Same as m6A
 
 **Motif classification** (if --motif enabled):
-- **CG**: CpG sites
-- **CHG**: CHG sites
-- **CHH**: CHH sites
+- **NSUN6**: `CTCCA` motif
+- **NSUN2**: GC-rich context surrounding the modification site
 
 **Output files**:
 
 - `<prefix>_m5C_sites_result.csv`: m5C modification site information
 
-**Output column description**: Same as m6A, with additional `motif_classification` column (CG/CHG/CHH)
-
-**Example**:
-
-```bash
-nanornaqtl pheno m5C \
-  -b sample01_calls_sorted_map.bam \
-  -p sample01_m5C \
-  -o ./work_dir \
-  -t 20 \
-  -f <fasta.fa> \
-  --motif
-```
+**Output column description**: Same as m6A, with additional `motif_classification` column (NSUN6/NSUN2)
 
 ---
 
@@ -370,27 +309,15 @@ nanornaqtl pheno pseU \
 **Parameters**: Same as m6A
 
 **Motif classification** (if --motif enabled):
-- **pus1**: `[ACT][AG]T`
-- **pus4**: `GTTC[ATCG]A`
-- **pus7**: `TGTA[AG]`
+- **TRUB1**: `GUΨCN`
+- **PUS7_type1**: `UNΨAR` (primary pattern)
+- **PUS7_type2**: `UGΨKG` (secondary pattern)
 
 **Output files**:
 
 - `<prefix>_pseU_sites_result.csv`: pseU modification site information
 
-**Output column description**: Same as m5C, includes motif classification (pus1/pus4/pus7)
-
-**Example**:
-
-```bash
-nanornaqtl pheno pseU \
-  -b sample01_calls_sorted_map.bam \
-  -p sample01_pseU \
-  -o ./work_dir \
-  -f hg19.fa \
-  -t 20 \
-  --motif
-```
+**Output column description**: Same as m5C, includes motif classification (TRUB1/PUS7_type1/PUS7_type2)
 
 ---
 
@@ -413,75 +340,135 @@ nanornaqtl pheno inosine \
 
 **Parameters**: Same as m6A
 
-**Motif** (if --motif enabled): `TA[GT]`
+**Motif** (if --motif enabled): `HAG` (H = A/C/U)
 
 **Output files**:
 
 - `<prefix>_inosine_sites_result.csv`: inosine site information
 
-**Example**:
-
-```bash
-nanornaqtl pheno inosine \
-  -b sample01_calls_sorted_map.bam \
-  -p sample01_inosine \
-  -o ./work_dir \
-  -f hg19.fa \
-  -t 20 \
-  --motif
-```
-
 ---
 
-#### 2.5 polyA Tail Length Identification
+#### 2.5 2'-O-methylation Modification Site Identification
 
-**Function**: Extract polyA tail length for each read.
-
-**Prerequisites**: BAM file must contain pt tag (generated using `--estimate-poly-a` during Dorado basecall)
+**Function**: Identify 2'-O-methylation modification sites (2OmeA, 2OmeC, 2OmeU, 2OmeG).
 
 **Command**:
 
 ```bash
-nanornaqtl pheno polyA_tail \
+nanornaqtl pheno <2OmeA|2OmeC|2OmeU|2OmeG> \
   -b <map_bam> \
   -p <output_prefix> \
   -o <output_dir> \
-  -t <threads>
+  -t <threads> \
+  -f <fasta.fa> \
+  [--metaPlotR]
+```
+
+**Note**: 2'-O-methylation only supports base mode. The `--motif` and `--motifPaint` options are not applicable.
+
+**Parameters**: Same as m6A (excluding `--motif` and `--motifPaint`).
+
+**Output files**:
+
+- `<prefix>_<modType>_sites_result.csv`: 2'O-methylation modification site information
+
+**Output column description**: `chrom`, `pos_1base`, `strand`, `mod_num`, `cov`, `mod_rate` (no `motif` column).
+
+
+---
+
+#### 2.6 poly(A) Tail Length and APA Site Identification
+
+**Function**: Identify poly(A) tail length and alternative polyadenylation (APA) cleavage sites for each read, based on Dorado's poly(A) signal estimation.
+
+**Prerequisites**: BAM file must contain `pt` tag (generated by Dorado basecall with `--estimate-poly-a`).
+
+**Note**: Results from this step are expected to be less stringent than those from curated APA databases. Dorado's poly(A) detection is signal-based and does not distinguish a true post-transcriptional poly(A) tail from a genome-encoded A-rich region (internal priming). This step applies a downstream A-stretch filter to remove obvious internal priming, but the hexamer detection rate is still expected to be lower than database-level estimates (~70%), since nanopore DRS data has not undergone the additional curation steps used by databases (oligo(dT) enrichment, 3' UTR restriction, multi-sample cross-validation, etc.).
+
+**Command**:
+
+```bash
+nanornaqtl pheno polyA \
+  -b <map_bam> \
+  -p <output_prefix> \
+  -o <output_dir> \
+  -f <fasta.fa> \
+  -t <threads> \
+  [--min_mapq <min_mapq>]
 ```
 
 **Parameter explanation**:
 
 | Parameter | Description | Default |
 |------|------|--------|
-| `-b, --bam` | map.bam file path from prep step | Required |
+| `-b, --bam` | map.bam file path from prep step (`*_map.sorted.bam`) | Required |
 | `-p, --prefix` | Output file prefix name | Required |
 | `-o, --output_dir` | Output directory path, will be created if not exists | Required |
-| `-t, --threads` | Number of threads | 4 |
+| `-f, --fasta` | Reference genome fasta file (must be indexed with `.fai`) | Required |
+| `-t, --threads` | Number of threads (max 44) | 4 |
+| `--min_mapq` | Minimum read mapping quality (MAPQ) | 0 |
+
+**Analysis logic**:
+
+Starting from Dorado's `pt` tag, this step performs the following:
+
+1. **poly(A) length filtering**. Each read is classified by its poly(A) length:
+   - `no_polyA` (< 3 nt): essentially no poly(A) signal at the 3' end.
+   - `short_oligoA` (3–14 nt): likely a short oligo(A) tag added by the TRAMP complex to mark RNA for exosome-mediated degradation, rather than a stable poly(A) tail.
+   - Pass (≥ 15 nt): considered a true poly(A) tail. The 15 nt threshold is a balance — PABP requires roughly 20 nt to remain bound, while existing studies have reported tails as short as 8 nt.
+2. **Internal priming filtering**. For reads passing the length filter, the genomic sequence within 20 nt downstream of the cleavage site is inspected. Reads with ≥ 6 consecutive A's downstream are flagged as `internal_priming` and excluded.
+3. **Cleavage site clustering**. Cleavage sites within 24 nt of each other are merged into a single PAS cluster.
+4. **Motif characterization** (per cluster, on the reference genome):
+   - PAS hexamer (18 known motifs) is searched 0–60 nt upstream of the representative cleavage site, with priority and distance jointly scored (ideal distance ≈ 20 nt).
+   - UGUA auxiliary motif is searched at −37 ± 5 nt.
+   - U-rich auxiliary element is searched at −15 ± 3 nt using a 5 nt sliding window (U fraction ≥ 60%).
+5. **Confidence assignment**:
+   - `high`: hexamer found AND (UGUA or U-rich present)
+   - `medium`: hexamer found only
+   - `low`: no hexamer found
 
 **Output files**:
 
-- `<prefix>_polyAlen_result.csv`: polyA tail length information
+- `<prefix>_APAread.csv`: Per-read poly(A) length and PAS cluster assignment
+- `<prefix>_APAres.csv`: PAS cluster-level motif analysis result
+- `<prefix>_APAfailed.csv`: Reads excluded from APA analysis with reason
 
 **Output column description**:
 
-| Column name | Description |
+`<prefix>_APAread.csv`:
+
+| Column | Description |
 |------|------|
-| `readID` | Read identifier |
-| `polyA_length` | polyA tail length |
+| `read_id` | Read identifier |
+| `cleavage_site` | 3' cleavage position on the genome (`chrom_pos`) |
+| `PAS_cluster_id` | PAS cluster the read belongs to (`chrom_start_end_strand`) |
+| `polyA_length` | poly(A) tail length from `pt` tag |
 
-**Example**:
+`<prefix>_APAres.csv`:
 
-```bash
-nanornaqtl pheno polyA_tail \
-  -b sample01_calls_sorted_map.bam \
-  -p sample01_polyA \
-  -o ./work_dir \
-  -t 20
-```
+| Column | Description |
+|------|------|
+| `PAS_cluster_id` | PAS cluster ID |
+| `rep_position` | Representative cleavage position of the cluster |
+| `read_count` | Number of reads supporting this cluster |
+| `hexamer_motif` | Best-matched PAS hexamer (`none` if no match) |
+| `hexamer_distance` | Distance from hexamer start to cleavage site |
+| `UGUA_support` | Whether UGUA auxiliary motif is present |
+| `U_rich_support` | Whether U-rich auxiliary element is present |
+| `confidence` | `high` / `medium` / `low` |
+
+`<prefix>_APAfailed.csv`:
+
+| Column | Description |
+|------|------|
+| `read_id` | Read identifier |
+| `fail_reason` | `no_polyA` / `short_oligoA` / `internal_priming` |
+| `polyA_length` | Detected poly(A) length |
+| `cleavage_site` | 3' end position (`chrom_pos`) |
 
 ---
 
-#### 2.6 Intron Retention Rate Identification
+#### 2.7 Intron Retention Rate Identification
 
 **Function**: Calculate intron retention rate for each read.
 
@@ -500,7 +487,7 @@ nanornaqtl pheno intron_retention \
 | Parameter | Description |
 |------|------|
 | `-g, --gtf` | GTF annotation file path |
-| `-b, --bam` | map.bam file path from prep step |
+| `-b, --bam` | map.bam file path from prep step (`*_map.sorted.bam`) |
 | `-p, --prefix` | Output file prefix name |
 | `-o, --output_dir` | Output directory path, will be created if not exists |
 
@@ -517,110 +504,6 @@ nanornaqtl pheno intron_retention \
 | `intron_len` | Intron length |
 | `len` | Total length |
 | `IntronRetentionRate` | Intron retention rate |
-
-**Example**:
-
-```bash
-nanornaqtl pheno intron_retention \
-  -g gencode.v47lift37.annotation.gtf \
-  -b sample01_calls_sorted_map.bam \
-  -o ./results \
-  -p sample01
-```
-
----
-
-#### 2.7 Alternative polyadenylation (APA) Site Identification
-
-**Function**: Identify alternative polyadenylation sites used by each read. Supports two modes: annotation based on APAdb database, or de novo APA site identification.
-
-**Command**:
-
-Mode 1: Using APAdb database
-```bash
-nanornaqtl pheno APA \
-  -b  <map_bam> \
-  -p  <output_prefix> \
-  -o  <output_dir> \
-  --apadb <apadb_file>
-```
-
-Mode 2: De novo APA site identification
-```bash
-nanornaqtl pheno APA \
-  -b  <map_bam> \
-  -p  <output_prefix> \
-  -o  <output_dir> \
-  -f  <fasta_file> \
-  -d  <distance> \
-  -t <threads>
-```
-
-**Parameter explanation**:
-
-| Parameter | Description |
-|------|------|
-| `-b, --bam` | map.bam file path from prep step |
-| `-p, --prefix` | Output file prefix |
-| `-o, --output_dir` | Output directory |
-| `--apadb` | APAdb database file (**mutually exclusive with `-f`**, for APA annotation using APAdb database) |
-| `-f, --fasta` | Reference genome fasta file (**mutually exclusive with `--apadb`**, for de novo APA identification) |
-| `-d, --distance` | APA site merging window size (default: 50bp, only effective when using `-f`) |
-| `-t, --threads` | Number of threads (default: 4, maximum: 44, only effective when using `-f`) |
-
-**Differences between the two modes**:
-
-- **APAdb mode** (`--apadb`): Uses known APA site database for annotation, fast, depends on database quality
-- **De novo identification mode** (`-f`): Identifies PAS sites de novo by detecting poly(A) tail signals at read ends, then clusters them into APA intervals within specified windows, independent of external databases
-
-**APAdb data source**:
-
-Recommended to download from [APAdb](https://ngdc.cncb.ac.cn/databasecommons/database/id/853), or use custom APA site data.
-
-**APAdb file format requirements** (BED format, 10 columns):
-```
-chr1	16442	16450	WASH7P.1:16442-16450	43	-	Intron	16443.0	16443	-
-chr1	134934	134953	LOC729737.1:134934-134953	26	-	UTR3	134944.0	134944	-
-```
-
-**Important**: APAdb file needs to be sorted:
-```bash
-sort -k1,1 -k2,2n apa_raw.bed > apa_sorted.bed
-```
-
-**Output files**:
-
-- `<prefix>_APA_result.csv`: APA usage information
-
-**Output column description**:
-
-| Column name | Description |
-|------|------|
-| `readID` | Read identifier |
-| `APA_type` | APA site type |
-| `PAS_site` | PAS site position (de novo identification mode only) |
-
-**Example**:
-
-Using APAdb:
-```bash
-nanornaqtl pheno APA \
-  -b sample01_calls_sorted_map.bam \
-  -o ./work_dir \
-  -p sample01_APA \
-  --apadb apa_sorted.bed
-```
-
-De novo identification:
-```bash
-nanornaqtl pheno APA \
-  -b sample01_calls_sorted_map.bam \
-  -o ./work_dir \
-  -p sample01_APA \
-  -f hg38.fa \
-  -d 35 \
-  -t 20
-```
 
 ---
 
@@ -649,7 +532,7 @@ isoquant.py \
 |------|------|
 | `--reference` | Reference genome FASTA file |
 | `--genedb` | Gene annotation GTF file |
-| `--bam` | Input BAM file |
+| `--bam` | Input BAM file (`*_map.sorted.bam`) |
 | `--data_type` | Data type (nanopore/pacbio_ccs) |
 | `-o` | Output directory |
 | `-t` | Number of threads |
@@ -720,7 +603,7 @@ nanornaqtl qtl m6A \
 
 | Parameter | Description | Default |
 |------|------|--------|
-| `-b, --bam` | map.bam file path from prep step | Required |
+| `-b, --bam` | map.bam file path from prep step (`*_map.sorted.bam`) | Required |
 | `--snp_info` | SNP information file path | Required |
 | `-p, --prefix` | Output file prefix name | Required |
 | `-o, --output_dir` | Output directory path, will be created if not exists | Required |
@@ -749,28 +632,17 @@ nanornaqtl qtl m6A \
 | `MAF` | Minor allele frequency |
 | `A1_mod`, `A1_unmod` | Number of modified/unmodified reads for A1 |
 | `A2_mod`, `A2_unmod` | Number of modified/unmodified reads for A2 |
-| `BF` | Bayes Factor |
-| `posterior_prob` | Posterior probability |
+| `log_OR_beta` | Log odds ratio (posterior mean) |
+| `log_OR_se` | Log odds ratio standard error |
+| `bayes_factor` | Bayes Factor (H1 vs H0) |
+| `fisher_OR` | Fisher's exact test odds ratio |
 | `fisher_pvalue` | Fisher's exact test p-value |
+| `fisher_FDR` | FDR-corrected Fisher p-value |
 
 **Statistical method explanation**:
 
-1. **Bayesian method** (recommended): BF and posterior probability
-2. **Frequentist method** (reference): Fisher's exact test
-
-**Example**:
-
-```bash
-nanornaqtl qtl m6A \
-  -b sample01_calls_sorted_map.bam \
-  --snp_info snp_info.txt \
-  -p sample01_m6A_qtl \
-  -o ./work_dir \
-  --modification_csv sample01_m6A_sites_result.csv \
-  --read_mod_dict sample01_m6A_reads_final.pkl \
-  --geno_size hg19.chrom.sizes \
-  -t 20
-```
+1. **Bayesian method** (primary): Bayes Factor for significance, log_OR for effect size
+2. **Frequentist method** (supplementary): Fisher's exact test with FDR correction
 
 ---
 
@@ -800,20 +672,6 @@ nanornaqtl qtl m5C \
 
 **Output columns**: Same as m6A QTL
 
-**Example**:
-
-```bash
-nanornaqtl qtl m5C \
-  -b sample01_calls_sorted_map.bam \
-  --snp_info snp_info.txt \
-  -p sample01_m5C_qtl \
-  -o ./work_dir \
-  --modification_csv sample01_m5C_sites_result.csv \
-  --read_mod_dict sample01_m5C_reads_final.pkl \
-  --geno_size hg19.chrom.sizes \
-  -t 20
-```
-
 ---
 
 #### 3.3 pseudouridine (pseU) QTL Analysis
@@ -839,20 +697,6 @@ nanornaqtl qtl pseU \
 **Output files**:
 
 - `<prefix>_pseU_QTLs_result.csv`: pseU QTL results
-
-**Example**:
-
-```bash
-nanornaqtl qtl pseU \
-  -b sample01_calls_sorted_map.bam \
-  --snp_info snp_info.txt \
-  -p sample01_pseU_qtl \
-  -o ./work_dir \
-  --modification_csv sample01_pseU_sites_result.csv \
-  --read_mod_dict sample01_pseU_reads_final.pkl \
-  --geno_size hg19.chrom.sizes \
-  -t 20
-```
 
 ---
 
@@ -880,23 +724,39 @@ nanornaqtl qtl inosine \
 
 - `<prefix>_inosine_QTLs_result.csv`: inosine QTL results
 
-**Example**:
+---
+
+#### 3.5 2'O-methylation QTL Analysis
+
+**Function**: Identify genetic variants associated with 2'-O-methylation modification. Supports four subtypes: 2OmeA, 2OmeC, 2OmeU, 2OmeG.
+
+**Command**:
 
 ```bash
-nanornaqtl qtl inosine \
-  -b sample01_calls_sorted_map.bam \
-  --snp_info snp_info.txt \
-  -p sample01_inosine_qtl \
-  -o ./work_dir \
-  --modification_csv sample01_inosine_sites_result.csv \
-  --read_mod_dict sample01_inosine_reads_final.pkl \
-  --geno_size hg19.chrom.sizes \
-  -t 20
+nanornaqtl qtl 2OmeA \
+  -b <map_bam> \
+  --snp_info <snp_file> \
+  -p <output_prefix> \
+  -o <output_dir> \
+  --modification_csv <2OmeA_sites_csv> \
+  --read_mod_dict <2OmeA_reads_pkl> \
+  --geno_size <genome_size_file> \
+  -t <threads>
 ```
+
+Replace `2OmeA` with `2OmeC`, `2OmeU`, or `2OmeG` for other subtypes.
+
+**Parameters**: Same as m6A QTL
+
+**Output files**:
+
+- `<prefix>_2OmeA_QTLs_result.csv`: 2OmeA QTL results (similarly for other subtypes)
+
+**Output columns**: Same as m6A QTL
 
 ---
 
-#### 3.5 APA QTL Analysis
+#### 3.6 APA QTL Analysis
 
 **Function**: Identify genetic variants affecting alternative polyadenylation site usage.
 
@@ -917,15 +777,15 @@ nanornaqtl qtl APA \
 
 | Parameter | Description | Default |
 |------|------|--------|
-| `-b, --bam` | map.bam file path from prep step | Required |
+| `-b, --bam` | map.bam file path from prep step (`*_map.sorted.bam`) | Required |
 | `--snp_info` | SNP information file path | Required |
 | `-p, --prefix` | Output file prefix name | Required |
 | `-o, --output_dir` | Output directory path, will be created if not exists | Required |
 | `--read_overlap_file` | APA result file (`*_APA_result.csv`) | Required |
 | `--geno_size` | Genome size file | Required |
 | `-q, --min_qscore` | Minimum base quality score for variant site | 10 |
-| `-c, --min_coverage` | Minimum coverage for variant site | 8 |
-| `--mcmc_samples` | Number of MCMC samples | 2000 |
+| `-c, --min_coverage` | Minimum total coverage at variant site. Each allele must additionally have ≥ min_coverage/2 reads | 8 |
+| `--n_samples` | Number of Dirichlet posterior samples for TVD effect size estimation | 2000 |
 | `-t, --threads` | Number of threads | 4 |
 | `--keep_tmp` | Keep temporary files | False |
 
@@ -938,46 +798,40 @@ nanornaqtl qtl APA \
 | Column name | Description |
 |------|------|
 | `chrom` | Chromosome |
+| `strand` | Strand (+/-) |
+| `snp_pos_1base` | SNP position (1-based) |
 | `SNP` | Variant ID |
-| `snp_pos_1base` | SNP position |
 | `A1`, `A2` | Alleles |
 | `MAF` | Minor allele frequency |
-| `BF` | Bayes Factor |
-| `posterior_prob` | Posterior probability |
-| `chi2_pvalue` | Chi-square test p-value |
-| `TVD` | Total Variation Distance (range 0-1) |
+| `all_types` | List of APA types observed at this SNP |
+| `A1_counts` | Read counts per APA type carrying A1 allele |
+| `A2_counts` | Read counts per APA type carrying A2 allele |
+| `bayes_factor` | Bayes Factor (H1: A1 and A2 have different APA distributions vs H0: same) |
+| `TVD_beta` | Posterior mean of Total Variation Distance (effect size, range 0-1) |
+| `TVD_se` | Posterior standard deviation of TVD |
 | `dominant_shift` | Main APA type usage change direction and magnitude |
+| `g_pvalue` | G-test p-value (Monte Carlo permutation when expected counts < 5 or zero counts present) |
+| `g_FDR` | Benjamini-Hochberg FDR-adjusted g_pvalue |
 
 **Statistical method explanation**:
 
-1. **Bayesian method** (recommended): BF and posterior probability
-2. **Frequentist method** (reference): Chi-square test
+1. **Bayesian method** (recommended): Bayes Factor with uniform Dirichlet prior. BF > 10 indicates strong evidence, BF > 100 indicates decisive evidence (Kass & Raftery 1995).
+2. **Frequentist method** (reference): G-test (likelihood-ratio chi-square). Automatically falls back to Monte Carlo permutation when asymptotic approximation is unreliable (any expected cell count < 5 or any observed count = 0). FDR correction by Benjamini-Hochberg.
 
 **Effect size indicator explanation**:
 
-- **TVD** (Total Variation Distance): Measures the degree of difference in APA usage distribution between A1 and A2 alleles
+- **TVD_beta** (Total Variation Distance, posterior mean): Measures the degree of difference in APA usage distribution between A1 and A2 alleles, computed as the posterior mean of `0.5 × Σ|π₁ₖ − π₂ₖ|` from Dirichlet posterior sampling.
   - 0: Two distributions are completely identical
   - 1: Two distributions are completely different
-  
-- **dominant_shift**: Describes the change in usage proportion of each APA type between A1 and A2
-  - Format example: `type1:A1↓(-0.56)` indicates reads carrying A1 allele use this APA type less (56% relative decrease)
 
-**Example**:
+- **TVD_se**: Posterior standard deviation of TVD, indicating the uncertainty of the effect size estimate.
 
-```bash
-nanornaqtl qtl APA \
-  -b sample01_calls_sorted_map.bam \
-  --snp_info snp_info.txt \
-  -p sample01_APA_qtl \
-  -o ./work_dir \
-  --read_overlap_file sample01_APA_result.csv \
-  --geno_size hg19.chrom.sizes \
-  -t 20
-```
+- **dominant_shift**: Describes the change in usage proportion of each APA type between A1 and A2.
+  - Format example: `type1:A1↓(-0.56)` indicates reads carrying A1 allele use this APA type less (absolute proportion decrease of 0.56)
 
 ---
 
-#### 3.6 isoform QTL Analysis
+#### 3.7 isoform QTL Analysis
 
 **Function**: Identify genetic variants affecting transcript isoform usage.
 
@@ -1005,28 +859,13 @@ nanornaqtl qtl isoform \
 
 - `<prefix>_isoform_QTLs_result.csv`: isoform QTL results
 
-**Output columns**: Same as APA QTL, where:
-- `chi2_pvalue`: Chi-square test p-value
-- `TVD` and `dominant_shift` describe isoform usage pattern differences
-
-**Example**:
-
-```bash
-nanornaqtl qtl isoform \
-  -b sample01_calls_sorted_map.bam \
-  --snp_info snp_info.txt \
-  -p sample01_isoform_qtl \
-  -o ./work_dir \
-  --read_overlap_file OUT.transcript_model_reads.tsv.gz \
-  --geno_size hg19.chrom.sizes \
-  -t 20
-```
+**Output columns**: Same as APA QTL. The `all_types`, `A1_counts`, `A2_counts` columns describe transcript IDs and their read counts per allele instead of APA types.
 
 ---
 
-#### 3.7 polyA Tail Length QTL Analysis
+#### 3.8 polyA Tail Length QTL Analysis
 
-**Function**: Identify genetic variants affecting polyA tail length.
+**Function**: Identify genetic variants affecting polyA tail length using JZS Bayesian two-sample t-test (Rouder et al., 2009) and Mann-Whitney U test.
 
 **Command**:
 
@@ -1045,14 +884,13 @@ nanornaqtl qtl polyA_tail \
 
 | Parameter | Description | Default |
 |------|------|--------|
-| `-b, --bam` | map.bam file path from prep step | Required |
+| `-b, --bam` | map.bam file path from prep step (`*_map.sorted.bam`) | Required |
 | `--snp_info` | SNP information file path | Required |
 | `-p, --prefix` | Output file prefix name | Required |
-| `--polya_csv` | polyA tail length result CSV file path (`*_polyAlen_result.csv`) | Required |
+| `--polya_csv` | polyA tail length result CSV file path (`*_APAread.csv`) | Required |
 | `--geno_size` | Genome size file | Required |
 | `-q, --min_qscore` | Minimum base quality score for variant site | 10 |
 | `-c, --min_coverage` | Minimum coverage for variant site | 8 |
-| `--mcmc_samples` | Number of MCMC samples | 2000 |
 | `-t, --threads` | Number of threads | 4 |
 | `--keep_tmp` | Keep temporary files | False |
 
@@ -1065,43 +903,28 @@ nanornaqtl qtl polyA_tail \
 | Column name | Description |
 |------|------|
 | `chrom` | Chromosome |
+| `strand` | Strand |
 | `SNP` | Variant ID |
-| `snp_pos_1base` | SNP position |
+| `snp_pos_1base` | SNP position (1-based) |
 | `A1`, `A2` | Alleles |
 | `MAF` | Minor allele frequency |
 | `A1_len` | polyA tail length list for A1 allele |
 | `A2_len` | polyA tail length list for A2 allele |
-| `beta` | Effect size (log ratio of mean lengths) |
-| `SE` | Standard error |
-| `KS_stat` | Kolmogorov-Smirnov statistic |
-| `bayes_factor` | Bayes Factor |
-| `posterior_prob` | Posterior probability |
-| `p_welch` | Welch's t-test p-value |
+| `beta` | Effect size (log ratio of mean lengths on original scale) |
+| `SE` | Standard error of beta |
+| `cohens_d` | Cohen's d effect size (on log-transformed scale) |
+| `bayes_factor` | JZS Bayes Factor (BF>3: moderate evidence, BF>10: strong evidence) |
 | `p_mw` | Mann-Whitney U test p-value |
-| `p_ks` | Kolmogorov-Smirnov test p-value |
+| `p_mw_fdr` | FDR-corrected Mann-Whitney U p-value (Benjamini-Hochberg) |
 
-**Frequentist method explanation** (three p-values):
+**Statistical methods**:
 
-- **p_welch**: Welch's t-test, suitable for unequal variances
-- **p_mw**: Mann-Whitney U test, non-parametric test, robust to outliers
-- **p_ks**: Kolmogorov-Smirnov test, tests distribution differences
-
-**Example**:
-
-```bash
-nanornaqtl qtl polyA_tail \
-  -b sample01_calls_sorted_map.bam \
-  --snp_info snp_info.txt \
-  -p sample01_polyA_qtl \
-  -o ./work_dir \
-  --polya_csv sample01_polyAlen_result.csv \
-  --geno_size hg19.chrom.sizes \
-  -t 20
-```
+- **Bayesian**: JZS (Jeffreys-Zellner-Siow) Bayes Factor based on two-sample t-test with log-transformed polyA tail lengths. Provides evidence strength for association without dependence on sample size.
+- **Frequentist**: Mann-Whitney U test on original polyA tail lengths with FDR correction. Non-parametric, robust to non-normality and outliers.
 
 ---
 
-#### 3.8 Intron Retention Rate QTL Analysis
+#### 3.9 Intron Retention Rate QTL Analysis
 
 **Function**: Identify genetic variants affecting intron retention rate.
 
@@ -1134,35 +957,19 @@ nanornaqtl qtl intron_retention \
 | Column name | Description |
 |------|------|
 | `chrom` | Chromosome |
+| `strand` | Strand |
+| `snp_pos_1base` | SNP position (1-based) |
 | `SNP` | Variant ID |
-| `snp_pos_1base` | SNP position |
 | `A1`, `A2` | Alleles |
 | `MAF` | Minor allele frequency |
-| `A1_IR` | Intron retention rate list for A1 allele |
-| `A2_IR` | Intron retention rate list for A2 allele |
-| `beta` | Effect size (logit difference) |
-| `SE` | Standard error |
-| `KS_stat` | Kolmogorov-Smirnov statistic |
-| `bayes_factor` | Bayes Factor |
-| `posterior_prob` | Posterior probability |
-| `p_welch` | Welch's t-test p-value |
-| `p_mw` | Mann-Whitney U test p-value |
-| `p_ks` | Kolmogorov-Smirnov test p-value |
+| `beta` | Posterior mean of logit-difference in overall IR mean (A1 − A2) |
+| `SE` | Posterior standard deviation of the logit-difference |
+| `bayes_factor` | Total Bayes Factor (BF_zero × BF_intensity) |
+| `BF_zero` | Bayes Factor for the zero-inflation layer (difference in non-zero proportion between A1 and A2) |
+| `BF_intensity` | Bayes Factor for the intensity layer (difference in IR distribution conditional on IR > 0) |
+| `MW_pvalue` | Mann-Whitney U test p-value (two-sided) |
 
-**Note**: Automatically filters low-quality data (e.g., IR=0 for more than 90% of reads)
-
-**Example**:
-
-```bash
-nanornaqtl qtl intron_retention \
-  -b sample01_calls_sorted_map.bam \
-  --snp_info snp_info.txt \
-  -p sample01_IR_qtl \
-  -o ./work_dir \
-  --ir_csv sample01_intronRetention_result.csv \
-  --geno_size hg19.chrom.sizes \
-  -t 20
-```
+**Note**: SNPs are filtered by `--min_coverage` (default=8, total reads across A1 and A2). The model is a two-layer zero-inflated Beta: BF_zero tests for differential probability of triggering intron retention (IR > 0); BF_intensity tests for differential IR magnitude conditional on IR > 0.
 
 ---
 
@@ -1170,7 +977,7 @@ nanornaqtl qtl intron_retention \
 
 ### File Naming Rules
 
-- **prep module**: `<prefix>_calls_sorted_map[0/16].bam`, `<prefix>_calls_sorted_map.fastq`
+- **prep module**: `<prefix>_map[0/16].sorted.bam`, `<prefix>_map.fastq`
 - **pheno module**: `<prefix>_<phenotype>_result.csv`
 - **qtl module**: `<prefix>_<phenotype>_QTLs_result.csv`
 
@@ -1186,13 +993,20 @@ All CSV output files are standard tab-separated or comma-separated files that ca
   - BF > 3: Significant evidence supporting association
   - BF > 10: Strong evidence
   - BF > 30: Very strong evidence
-  
-- **Posterior probability**: Posterior probability of null hypothesis being true; smaller values indicate higher likelihood of association
 
 #### Frequentist Methods
 
 - **p-value**: Traditional significance test p-value, typically p < 0.05 is considered significant
-- **Note**: Frequentist methods may produce more false positives with uneven coverage; Bayesian methods are recommended
+
+#### Comparison Between BF and p-value in This Study
+
+We compared SNPs called significant by BF > 3 versus those called by p < 0.05. The two sets are largely overlapping, but each method has a small fraction of method-specific hits, and these hits are systematically distributed along the coverage axis:
+
+- **p-value-only significant hits are enriched at very high coverage.** With large sample sizes, the Mann-Whitney U test becomes overpowered: even biologically negligible differences in IR distribution can yield p < 0.05, inflating the false-positive rate.
+
+- **BF-only significant hits are enriched at low coverage.** This reflects a fundamental difference in how the two methods quantify evidence. Frequentist tests rely on the sampling distribution under H0 and lose power rapidly when n is small (the discrete p-value is bounded away from zero by the limited number of rank permutations). In contrast, the Bayes Factor compares marginal likelihoods of H1 versus H0 directly, so when a small number of reads already show clear separation between A1 and A2 (e.g., A1 reads cluster near IR = 0 while A2 reads cluster at higher IR), the BF can still register strong evidence. The weakly informative priors used in the model (Beta(1,1) for the zero-inflation layer, Gamma(2, 0.1) for the intensity layer) also stabilize BF estimation at low coverage.
+
+**Recommendation**: BF is preferred as the primary metric in this study, because it remains calibrated across the coverage spectrum—neither over-rejecting at high coverage nor under-rejecting at low coverage.
 
 ---
 
@@ -1242,3 +1056,15 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) file for 
 
 - Added new de novo APA identification feature
 - Fixed parameter description errors in README
+
+### v2.0.0 (2026-05-07)
+
+- Added minimum read length filtering for mapped reads
+- Added read-level sequencing quality (qscore) filtering based on Dorado `qs` tag
+- Added RNA type classification (mRNA / ncRNA / unknown) based on user-provided gene annotation, with biotype tag (`RT:Z:<biotype>`) attached to ncRNA reads
+- Added [BETA] 5' end-based degradation detection via peak calling, outputting per-read integrity labels (intact / ambiguous / truncated / undetermined) and a degraded read list
+- Added identification of four 2'-O-methylation modifications (2OmeA, 2OmeC, 2OmeU, 2OmeG)
+- Updated motif rules for m5C, pseU, and inosine based on the latest literature
+- Added poly(A) length-based filtering (no_polyA / short_oligoA / pass)
+- Added internal priming filtering and PAS hexamer / UGUA / U-rich motif characterization for APA site identification
+- Merged polyA tail length and APA site identification into a single sub-command

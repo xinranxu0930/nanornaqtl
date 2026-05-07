@@ -1,15 +1,9 @@
-#!/usr/bin/env python3
-"""
-多线程并行处理内含子滞留率QTL识别脚本
-并行执行callirQTL.py处理所有染色体和链的组合（共44个任务）
-"""
-
 import os
 import sys
 import argparse
-import subprocess
+import traceback
 import pandas as pd
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, as_completed
 import time
 
 
@@ -22,7 +16,7 @@ def setup_argparse():
     # 必需参数
     parser.add_argument(
         "-b", "--bam", type=str, required=True,
-        help="BAM文件路径 (例如: *_calls_sorted_map.bam)"
+        help="BAM文件路径 (例如: *_map.sorted.bam)"
     )
     parser.add_argument(
         "--snp_info", type=str, required=True,
@@ -51,8 +45,8 @@ def setup_argparse():
         help="最小总覆盖度 (默认: 8)"
     )
     parser.add_argument(
-        "--mcmc_samples", type=int, default=1000,
-        help="MCMC采样数 (默认: 1000)"
+        "--mcmc_samples", type=int, default=2000,
+        help="MCMC采样数 (默认: 2000)"
     )
     parser.add_argument(
         "--threads", type=int, default=4,
@@ -68,8 +62,8 @@ def setup_argparse():
 
 def get_bam_files(base_bam_path):
     """获取正负链BAM文件路径"""
-    plus_strand_bam = base_bam_path.replace(".bam", "0.bam")
-    minus_strand_bam = base_bam_path.replace(".bam", "16.bam")
+    plus_strand_bam = base_bam_path.replace("_map.sorted.bam", "_map0.sorted.bam")
+    minus_strand_bam = base_bam_path.replace("_map.sorted.bam", "_map16.sorted.bam")
 
     if not os.path.exists(plus_strand_bam):
         raise FileNotFoundError(f"正链BAM文件不存在: {plus_strand_bam}")
@@ -114,12 +108,9 @@ def run_single_task(task_info):
     task_id = f"{chrom}_{strand}"
 
     try:
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        callirqtl_script = os.path.join(current_dir, "callirQTL.py")
+        from nanornaqtl.scripts.callirQTL import main as callirqtl_main
 
-        # 构建命令
-        cmd = [
-            "python", callirqtl_script,
+        cmd_args = [
             "-b", bam_file,
             "--snp_info", args.snp_info,
             "-o", args.output_prefix,
@@ -129,26 +120,21 @@ def run_single_task(task_info):
             "--geno_size", args.geno_size,
             "-q", str(args.min_qscore),
             "--min_coverage", str(args.min_coverage),
-            "--mcmc_samples", str(args.mcmc_samples)
+            "--mcmc_samples", str(args.mcmc_samples),
         ]
 
-        # 执行命令
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        callirqtl_main(cmd_args)
 
-        if result.returncode == 0:
-            # 构建预期输出文件路径
-            output_file = f"{args.output_prefix}_intronretention_haplotype_{chrom}_{strand}_tmp.csv"
+        output_file = f"{args.output_prefix}_intronretention_haplotype_{chrom}_{strand}_tmp.csv"
 
-            if os.path.exists(output_file):
-                return task_id, True, output_file
-            else:
-                return task_id, False, "输出文件不存在"
+        if os.path.exists(output_file):
+            return task_id, True, output_file
         else:
-            error_msg = result.stderr[:200] if result.stderr else "未知错误"
-            return task_id, False, error_msg
+            return task_id, False, "输出文件不存在"
 
     except Exception as e:
-        return task_id, False, str(e)
+        err_msg = f"{type(e).__name__}: {str(e)}\n{traceback.format_exc()[:500]}"
+        return task_id, False, err_msg
 
 
 def parallel_run(tasks, n_threads):
@@ -164,7 +150,7 @@ def parallel_run(tasks, n_threads):
     print(f"使用 {n_threads} 个线程并行处理 {len(tasks)} 个任务...")
     print("-" * 50)
 
-    with ThreadPoolExecutor(max_workers=n_threads) as executor:
+    with ProcessPoolExecutor(max_workers=n_threads) as executor:
         future_to_task = {
             executor.submit(run_single_task, task): f"{task[0]}_{task[1]}"
             for task in tasks
@@ -251,10 +237,10 @@ def merge_results(successful_files, output_prefix, keep_tmp):
     return final_output
 
 
-def main():
+def main(args=None):
     """主函数"""
     parser = setup_argparse()
-    args = parser.parse_args()
+    args = parser.parse_args(args)
 
     print("=" * 50)
     print("内含子滞留率QTL并行分析")
@@ -268,13 +254,6 @@ def main():
         if not os.path.exists(file_path):
             print(f"错误: 输入文件不存在: {file_path}")
             sys.exit(1)
-
-    # 验证callirQTL.py脚本
-    current_dir = os.path.dirname(os.path.abspath(__file__))
-    callirqtl_script = os.path.join(current_dir, "callirQTL.py")
-    if not os.path.exists(callirqtl_script):
-        print(f"错误: 脚本文件不存在: {callirqtl_script}")
-        sys.exit(1)
 
     # 验证BAM文件
     try:
@@ -326,9 +305,9 @@ def main():
                 print(f"  总SNP数: {len(final_df)}")
                 print(f"  染色体数: {final_df['chrom'].nunique()}")
 
-                if 'BF' in final_df.columns:
-                    sig_bf3 = len(final_df[final_df['BF'] > 3])
-                    sig_bf10 = len(final_df[final_df['BF'] > 10])
+                if 'bayes_factor' in final_df.columns:
+                    sig_bf3 = len(final_df[final_df['bayes_factor'] > 3])
+                    sig_bf10 = len(final_df[final_df['bayes_factor'] > 10])
                     print(f"  BF>3的候选QTL: {sig_bf3}")
                     print(f"  BF>10的候选QTL: {sig_bf10}")
 

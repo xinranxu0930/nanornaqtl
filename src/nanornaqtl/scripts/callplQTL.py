@@ -6,7 +6,8 @@ from scipy import stats
 import warnings
 import ast
 import numpy as np
-from scipy.stats import gaussian_kde
+from scipy.integrate import quad
+from statsmodels.stats.multitest import multipletests
 
 warnings.filterwarnings("ignore")
 
@@ -18,27 +19,28 @@ def count_haplotype(
     # snp_file_dict snp位点信息 # pos0: rsid;A1;A2;MAF
     snp_bases = {}
     # snp_bases 存放的是snp位点 [pos0]:{read1:"A",read2:"A",read3:"T"}
+    snp_pos_set = set(snp_file_dict.keys())
+    if len(snp_pos_set) == 0:
+        return None
+    region_start = min(snp_pos_set)
+    region_end = max(snp_pos_set) + 1
+
     with pysam.AlignmentFile(bamfile, "rb") as samfile:
         for pileupcolumn in samfile.pileup(
-            chrom,
-            0,
-            end,
+            chrom, region_start, region_end,
             min_base_quality=base_minQ,
             stepper="samtools",
-            max_depth=5000000,
+            max_depth=50000,
+            truncate=True,
         ):
             base_pos = pileupcolumn.reference_pos
-            ## 处理snp位点的情况
-            # 1判断位置是否是snp
-            if base_pos in snp_file_dict:
-                # 2判断是否是杂合子位点
-                seqs = [
-                    i.upper() for i in pileupcolumn.get_query_sequences()
-                ]  # 被覆盖位点处的所有碱基
-                if len(set([seq for seq in seqs if seq])) > 1:
-                    snp_bases[base_pos] = {
-                        i: j for i, j in zip(pileupcolumn.get_query_names(), seqs)
-                    }
+            if base_pos not in snp_pos_set:
+                continue
+            seqs = [i.upper() for i in pileupcolumn.get_query_sequences()]
+            if len(set([seq for seq in seqs if seq])) > 1:
+                snp_bases[base_pos] = {
+                    i: j for i, j in zip(pileupcolumn.get_query_names(), seqs)
+                }
     if len(snp_bases) == 0:
         print(f"{chrom} {strand}中,没有杂合的snp被read覆盖")
         return None
@@ -117,9 +119,38 @@ def get_haplotypes(snp_base, read_len_dict, snp_file_dict_res):
         return None
 
 
-def bayesian_plqtl_single_snp(row, mcmc_samples=2000, random_seed=42):
+def jzs_bayes_factor(t_stat, n1, n2, r_scale=0.707):
     """
-    基于分布重叠度的贝叶斯检验
+    JZS Bayes Factor for two-sample t-test (Rouder et al. 2009, Eq. 1).
+    Log-space implementation, numerically stable, matches R BayesFactor::ttestBF.
+    """
+    nu = n1 + n2 - 2
+    n_delta = (n1 * n2) / (n1 + n2)
+    r2 = r_scale ** 2
+    t2 = t_stat ** 2
+
+    # H0 下的 log 边际似然(分母),作为归一化常数
+    log_denom = -((nu + 1) / 2) * np.log1p(t2 / nu)
+
+    # 变量替换 g = exp(u),du = dg/g
+    # log integrand(u) = log f(g) + u  (其中 +u 来自 jacobian g)
+    def log_integrand(u):
+        g = np.exp(u)
+        log_term1 = -0.5 * np.log1p(n_delta * g)
+        log_term2 = -((nu + 1) / 2) * np.log1p(t2 / ((1 + n_delta * g) * nu))
+        # IG(1/2, r^2/2) 的 log 密度: 0.5*log(r^2/2) - 0.5*log(pi) - 1.5*log(g) - r^2/(2g)
+        log_prior = 0.5 * np.log(r2 / 2) - 0.5 * np.log(np.pi) - 1.5 * np.log(g) - r2 / (2 * g)
+        return log_term1 + log_term2 + log_prior - log_denom + u  # +u 是 jacobian
+
+    # 在 u 空间积分,有效区间约 [-20, 20] 已经足够
+    integrand = lambda u: np.exp(log_integrand(u))
+    bf10, _ = quad(integrand, -20, 20, limit=50)
+    return bf10
+
+
+def bayesian_plqtl_single_snp(row, random_seed=42):
+    """
+    基于JZS Bayes Factor的polyA尾长QTL检验
     """
     np.random.seed(random_seed)
     
@@ -138,88 +169,56 @@ def bayesian_plqtl_single_snp(row, mcmc_samples=2000, random_seed=42):
     if len(A1_l) < 5 or len(A2_l) < 5:
         return None
     
-    n1, n2 = len(A1_l), len(A2_l)
-    m1, m2 = np.mean(A1_l), np.mean(A2_l)
+    # log变换
+    log_A1 = np.log(A1_l)
+    log_A2 = np.log(A2_l)
     
-    # ===== 核心：计算观测统计量 =====
-    # 使用KS统计量衡量分布差异
-    observed_ks, _ = stats.ks_2samp(A1_l, A2_l)
+    n1, n2 = len(log_A1), len(log_A2)
+    m1, m2 = np.mean(log_A1), np.mean(log_A2)
+    s1, s2 = np.var(log_A1, ddof=1), np.var(log_A2, ddof=1)
     
-    # ===== 贝叶斯排列检验 =====
-    combined = np.concatenate([A1_l, A2_l])
-    n_perm = mcmc_samples
-    perm_ks = np.zeros(n_perm)
+    # 合并方差和t统计量
+    sp2 = ((n1 - 1) * s1 + (n2 - 1) * s2) / (n1 + n2 - 2)
+    if sp2 == 0:
+        return None
+    t_stat = (m1 - m2) / np.sqrt(sp2 * (1/n1 + 1/n2))
     
-    for i in range(n_perm):
-        np.random.shuffle(combined)
-        perm_A1 = combined[:n1]
-        perm_A2 = combined[n1:]
-        perm_ks[i], _ = stats.ks_2samp(perm_A1, perm_A2)
-    
-    # ===== 计算BF =====
-    # 后验：观测到的KS值在排列分布中的位置
-    # 如果观测KS远大于排列KS，说明分布确实不同
-    
-    # 使用经验分布计算概率
-    prob_h0 = np.mean(perm_ks >= observed_ks)  # H0下看到这么大KS的概率
-    prob_h0 = np.clip(prob_h0, 0.001, 0.999)   # 避免极端值
-    
-    # 先验：假设H0和H1各50%
-    prior_odds = 1.0
-    
-    # 后验odds
-    # P(H1|data) / P(H0|data) = P(data|H1) / P(data|H0)
-    # P(data|H0) ∝ prob_h0
-    # P(data|H1) ∝ 1 - prob_h0 (简化)
-    posterior_odds = (1 - prob_h0) / prob_h0
-    
-    bf = posterior_odds / prior_odds
-    
-    # 效应量：log ratio
-    beta_est = np.log(m1) - np.log(m2) if m1 > 0 and m2 > 0 else 0
-    se_est = np.sqrt(np.var(A1_l)/(n1*m1**2) + np.var(A2_l)/(n2*m2**2)) if m1 > 0 and m2 > 0 else 0
-    
-    # 频率派参考
+    # JZS Bayes Factor
     try:
-        _, p_welch = stats.ttest_ind(A1_l, A2_l, equal_var=False)
+        bf = jzs_bayes_factor(t_stat, n1, n2)
+        if not np.isfinite(bf) or bf < 0:
+            bf = np.nan
+    except Exception:
+        bf = np.nan
+    
+    # 效应量: Cohen's d
+    cohens_d = (m1 - m2) / np.sqrt(sp2)
+    
+    # 效应量: log均值比 (原始尺度的均值比)
+    raw_m1, raw_m2 = np.mean(A1_l), np.mean(A2_l)
+    beta_est = np.log(raw_m1 / raw_m2) if raw_m1 > 0 and raw_m2 > 0 else 0
+    se_est = np.sqrt(np.var(A1_l, ddof=1)/(n1 * raw_m1**2) + 
+                     np.var(A2_l, ddof=1)/(n2 * raw_m2**2)) if raw_m1 > 0 and raw_m2 > 0 else 0
+    
+    # 频率派参考: Mann-Whitney U
+    try:
         _, p_mw = stats.mannwhitneyu(A1_l, A2_l, alternative='two-sided')
-        _, p_ks = stats.ks_2samp(A1_l, A2_l)
     except:
-        p_welch, p_mw, p_ks = 1.0, 1.0, 1.0
+        p_mw = 1.0
 
     return {
-        'beta': round(beta_est, 4),
-        'SE': round(se_est, 4),
-        'KS_stat': round(observed_ks, 4),
-        'bayes_factor': round(bf, 2),
-        'posterior_prob': round(prob_h0, 4),
-        'p_welch': round(p_welch, 6),
-        'p_mw': round(p_mw, 6),
-        'p_ks': round(p_ks, 6)
+        'beta': beta_est,
+        'SE': se_est,
+        'cohens_d': cohens_d,
+        'bayes_factor': bf,
+        'p_mw': p_mw,
     }
 
 
-def process_all_plqtl_data(haplotype_df, min_coverage, mcmc_samples, random_seed=42):
-    """
-    遍历所有SNP进行贝叶斯polyA尾长QTL分析
-    
-    参数:
-        haplotype_df: 包含SNP信息和polyA长度的DataFrame
-        min_coverage: 最小总覆盖度阈值
-        mcmc_samples: MCMC采样数
-        random_seed: 随机种子基数
-        
-    返回:
-        DataFrame: 包含所有SNP的分析结果
-    """
-    print(f"开始贝叶斯polyA尾长QTL分析...")
-    print(f"参数: min_coverage={min_coverage}, mcmc_samples={mcmc_samples}")
-    
+def process_all_plqtl_data(haplotype_df, min_coverage, random_seed=42):
     # ===== 1. 数据质控 =====
-    print(f"\n步骤1: 数据质控...")
     
     def count_valid_lengths(length_list):
-        """计算有效尾长数量"""
         if isinstance(length_list, str):
             try:
                 length_list = ast.literal_eval(length_list)
@@ -235,33 +234,23 @@ def process_all_plqtl_data(haplotype_df, min_coverage, mcmc_samples, random_seed
     haplotype_df['_n_A2'] = haplotype_df['A2_len'].apply(count_valid_lengths)
     haplotype_df['_total_cov'] = haplotype_df['_n_A1'] + haplotype_df['_n_A2']
     
-    # 过滤
     filtered_df = haplotype_df[haplotype_df['_total_cov'] >= min_coverage].copy()
     filtered_df = filtered_df.reset_index(drop=True)
-    
-    print(f"  过滤前SNP数量: {len(haplotype_df)}")
-    print(f"  过滤后SNP数量: {len(filtered_df)}")
     
     if len(filtered_df) == 0:
         print("警告: 没有SNP通过质控")
         return None
     
-    # 清理临时列
     filtered_df = filtered_df.drop(columns=['_n_A1', '_n_A2', '_total_cov'])
     
     # ===== 2. 遍历分析 =====
-    print(f"\n步骤2: 贝叶斯分析...")
     results = []
     n_success = 0
     n_fail = 0
     
     for idx, row in filtered_df.iterrows():
-        if (idx + 1) % 100 == 0 or idx == 0:
-            print(f"  进度: {idx+1}/{len(filtered_df)}")
-        
         bayes_result = bayesian_plqtl_single_snp(
             row,
-            mcmc_samples=mcmc_samples,
             random_seed=random_seed + idx
         )
         
@@ -282,18 +271,21 @@ def process_all_plqtl_data(haplotype_df, min_coverage, mcmc_samples, random_seed
             n_success += 1
         else:
             n_fail += 1
-    
-    print(f"\n分析完成: 成功 {n_success}, 失败 {n_fail}")
+
     
     if len(results) == 0:
         print("错误: 所有SNP分析都失败")
         return None
     
     results_df = pd.DataFrame(results)
+    
+    # ===== 3. FDR校正 =====
+    _, fdr_values, _, _ = multipletests(results_df['p_mw'], method='fdr_bh')
+    results_df['p_mw_fdr'] = fdr_values
+    
     return results_df
 
-
-if __name__ == "__main__":
+def main(args=None):
     parser = argparse.ArgumentParser(
         description="Nanopore direct RNA data call plQTL(QTLs related to polyA tail length)."
     )
@@ -308,7 +300,7 @@ if __name__ == "__main__":
         "-csv",
         "--polya_csv",
         type=str,
-        help="*_polyAlen_result.csv路径，由nanornaqtl pheno得到的结果",
+        help="*_APAread.csv路径，由nanornaqtl pheno polyA得到的结果",
     )
     parser.add_argument("-c", "--chrom", type=str, help="chromosome")
     parser.add_argument("-s", "--strand", type=str, help="different strand processing")
@@ -326,13 +318,7 @@ if __name__ == "__main__":
         default=8,
         help="最小总覆盖度(default=8)",
     )
-    parser.add_argument(
-        "--mcmc_samples",
-        type=int,
-        default=2000,
-        help="MCMC采样数(default=2000)",
-    )
-    args = parser.parse_args()
+    args = parser.parse_args(args)
 
     output_path = (
         f"{args.outdirpre}_polyAlen_haplotype_{args.chrom}_{args.strand}_tmp.csv"
@@ -342,7 +328,7 @@ if __name__ == "__main__":
 
     # csv2dict
     read_len = pd.read_csv(args.polya_csv)
-    read_len_dict = read_len.set_index("readID")["polyA_length"].to_dict()  # readid:length
+    read_len_dict = read_len.set_index("read_id")["polyA_length"].to_dict() # readid:length
     # txt2dict
     snp_info = pd.read_csv(
         args.snp_info, sep="\t", usecols=["CHR", "SNP", "POS", "A1", "A2", "MAF"]
@@ -402,7 +388,6 @@ if __name__ == "__main__":
         df = process_all_plqtl_data(
             df,
             min_coverage=args.min_coverage,
-            mcmc_samples=args.mcmc_samples,
         )
         if df is None:
             print(
@@ -410,5 +395,9 @@ if __name__ == "__main__":
             )
             exit()
         df = df.reset_index(drop=True)
+        df = df.drop(columns=["A1_len", "A2_len"], errors="ignore")
         df.to_csv(output_path, index=None)
         print(f"{output_path}已保存")
+
+if __name__ == "__main__":
+    main()

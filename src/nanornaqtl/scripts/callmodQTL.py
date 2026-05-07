@@ -9,7 +9,7 @@ from scipy import stats
 import warnings
 from scipy.stats import gaussian_kde
 from statsmodels.stats.multitest import multipletests
-from scipy.special import gammaln, betaln
+from scipy.special import betaln, gammaln
 
 warnings.filterwarnings("ignore")
 
@@ -262,7 +262,6 @@ def bayesian_modqtl_analysis(df, min_coverage, n_samples):
     - log_OR_beta: log(OR)的后验均值，作为效应量
     - log_OR_se: log(OR)后验分布的标准差
     - bayes_factor: 贝叶斯因子（H1:关联 vs H0:独立）
-    - posterior_prob: P(θ₁ ≠ θ₂ | data)，双侧检验的后验概率
     
     参数:
         df: DataFrame，包含列联表信息
@@ -278,7 +277,6 @@ def bayesian_modqtl_analysis(df, min_coverage, n_samples):
     log_OR_beta_list = []
     log_OR_se_list = []
     bayes_factor_list = []
-    posterior_prob_list = []
     fisher_OR_list = []
     fisher_pvalue_list = []  
     
@@ -296,7 +294,6 @@ def bayesian_modqtl_analysis(df, min_coverage, n_samples):
             log_OR_beta_list.append(np.nan)
             log_OR_se_list.append(np.nan)
             bayes_factor_list.append(np.nan)
-            posterior_prob_list.append(np.nan)
             fisher_OR_list.append(np.nan)
             fisher_pvalue_list.append(np.nan)
             continue
@@ -330,16 +327,6 @@ def bayesian_modqtl_analysis(df, min_coverage, n_samples):
         log_OR_beta_list.append(log_OR_beta)
         log_OR_se_list.append(log_OR_se)
         
-        # ========== 2. 计算后验概率 P(θ₁ ≠ θ₂) ==========
-        delta_samples = theta1_samples - theta2_samples
-        
-        # 双侧检验：取 max(P(δ>0), P(δ<0))
-        prob_positive = np.mean(delta_samples > 0)
-        prob_negative = np.mean(delta_samples < 0)
-        posterior_prob = max(prob_positive, prob_negative)
-        
-        posterior_prob_list.append(posterior_prob)
-        
         # ========== 3. 计算贝叶斯因子 ==========
         bf = compute_independence_bayes_factor(n11, n12, n21, n22)
         bayes_factor_list.append(bf)
@@ -354,14 +341,12 @@ def bayesian_modqtl_analysis(df, min_coverage, n_samples):
     result_df["log_OR_beta"] = log_OR_beta_list
     result_df["log_OR_se"] = log_OR_se_list
     result_df["bayes_factor"] = bayes_factor_list
-    result_df["posterior_prob"] = posterior_prob_list
     result_df["fisher_OR"] = fisher_OR_list
     result_df["fisher_pvalue"] = fisher_pvalue_list
     
     # 过滤掉无效行
     result_df = result_df[result_df["bayes_factor"].notna()].reset_index(drop=True)
-    cols = ["log_OR_beta", "log_OR_se", "bayes_factor", "posterior_prob", "fisher_OR", "fisher_pvalue"]
-    result_df[cols] = result_df[cols].round(4)
+    cols = ["log_OR_beta", "log_OR_se", "bayes_factor", "fisher_OR", "fisher_pvalue"]
     
     return result_df
 
@@ -370,23 +355,23 @@ def compute_independence_bayes_factor(n11, n12, n21, n22):
     """
     计算2×2列联表独立性检验的贝叶斯因子
     
-    使用 Jeffreys 先验 (Beta(0.5, 0.5)):
+    使用 Jeffreys 先验 (Beta(1, 1)):
     """
     
     # H1: 两个等位基因有各自独立的修饰率
-    # θ₁ ~ Beta(0.5, 0.5), θ₂ ~ Beta(0.5, 0.5)
-    # P(data|H1) = Beta(n11+0.5, n12+0.5) * Beta(n21+0.5, n22+0.5)
-    log_bf_h1 = (betaln(n11 + 0.5, n12 + 0.5) + 
-                 betaln(n21 + 0.5, n22 + 0.5) - 
-                 2 * betaln(0.5, 0.5))
+    # θ₁ ~ Beta(1, 1), θ₂ ~ Beta(1, 1)
+    # P(data|H1) = Beta(n11+1, n12+1) * Beta(n21+1, n22+1)
+    log_bf_h1 = (betaln(n11 + 1, n12 + 1) + 
+                 betaln(n21 + 1, n22 + 1) - 
+                 2 * betaln(1, 1))
     
     # H0: 两个等位基因共享相同的修饰率
-    # θ ~ Beta(0.5, 0.5)
-    # P(data|H0) = Beta(n11+n21+0.5, n12+n22+0.5)
+    # θ ~ Beta(1, 1)
+    # P(data|H0) = Beta(n11+n21+1, n12+n22+1)
     n_mod_total = n11 + n21
     n_unmod_total = n12 + n22
-    log_bf_h0 = (betaln(n_mod_total + 0.5, n_unmod_total + 0.5) - 
-                 betaln(0.5, 0.5))
+    log_bf_h0 = (betaln(n_mod_total + 1, n_unmod_total + 1) - 
+                 betaln(1, 1))
     
     # 计算Bayes Factor
     log_bf = log_bf_h1 - log_bf_h0
@@ -407,7 +392,7 @@ def compute_fisher_test(n11, n12, n21, n22):
     return odds_ratio, pvalue
 
 
-if __name__ == "__main__":
+def main(args=None):
     parser = argparse.ArgumentParser(
         description="Nanopore direct RNA data call modQTL (improved version without WGS EAF prior)."
     )
@@ -445,7 +430,7 @@ if __name__ == "__main__":
         "--modification_type",
         type=str,
         required=True,
-        choices=["m6A", "m5C", "pseU", "inosine"],
+        choices=["m6A", "m5C", "pseU", "inosine", "2OmeA", "2OmeC", "2OmeU", "2OmeG"],
         help="修饰类型",
     )
     parser.add_argument(
@@ -455,12 +440,12 @@ if __name__ == "__main__":
         help="最小总覆盖度(default=8)",
     )
     parser.add_argument(
-        "--mcmc_samples",
+        "--n_samples",
         type=int,
         default=2000,
-        help="MCMC采样数(default=2000)",
+        help="蒙特卡洛采样数(default=2000)",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(args)
 
     output_path = f"{args.outdirpre}_{args.modification_type}QTL_{args.chrom}_{args.strand}.csv"
 
@@ -488,7 +473,7 @@ if __name__ == "__main__":
     mod_df = mod_df[(mod_df["strand"] == args.strand) & (mod_df["chrom"] == args.chrom)]
     if len(mod_df) == 0:
         print(f"{args.chrom} {args.strand} 没有{args.modification_type}位点")
-        exit()
+        return
     mod_df["pos_0base"] = mod_df["pos_1base"] - 1
     mod_dict = dict(
         x for x in mod_df.apply(create_mod_dict, axis=1).tolist() if x is not None
@@ -527,7 +512,6 @@ if __name__ == "__main__":
     )
 
     # 统计haplotype信息
-    print(f"开始统计 {args.chrom} {args.strand} 的haplotype信息...")
     haplotype_result = count_haplotype(
         args.chrom,
         geno_chrom_end,
@@ -546,10 +530,7 @@ if __name__ == "__main__":
     
     if len(haplotype_df) == 0:
         print(f"{args.chrom} {args.strand} 没有有效的haplotype数据")
-        exit()
-    
-    print(f"成功获取 {len(haplotype_df)} 个SNP-{args.modification_type}对的haplotype信息")
-    print(haplotype_df.head())
+        return
     
     # 按染色体、SNP位置、修饰位置排序
     df = haplotype_df.sort_values(by=["chrom", "snp_pos_1base", "mod_pos_1base"])
@@ -558,12 +539,12 @@ if __name__ == "__main__":
     res_df = bayesian_modqtl_analysis(
         df, 
         min_coverage=args.min_coverage,
-        n_samples=args.mcmc_samples
+        n_samples=args.n_samples
     )
     
     if len(res_df) == 0:
         print(f"{args.chrom} {args.strand} 中的SNP没有足够的read覆盖度，无法进行统计")
-        exit()
+        return
 
     # ========== 计算Fisher的FDR校正 ==========
     from statsmodels.stats.multitest import multipletests
@@ -584,3 +565,6 @@ if __name__ == "__main__":
     res_df = res_df.reset_index(drop=True)
     res_df.to_csv(output_path, index=False)
     print(f"\n{output_path} 已保存")
+
+if __name__ == "__main__":
+    main()

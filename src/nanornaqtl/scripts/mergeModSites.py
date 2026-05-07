@@ -74,6 +74,7 @@ def check_base(pre_path, df, n, pos, expected_base, modification_type):
 
 def plot_motif_logo(df, figsize_width, plot_path):
     sequences = df["motif_fa"].str.upper().tolist()
+    sequences = [s for s in sequences if 'N' not in s]
     if len(sequences) == 0:
         print(f"Warning: No sequences found for motif plotting at {plot_path}!!!\n")
         return
@@ -213,40 +214,44 @@ def process_m5C(df, args):
     """处理m5C修饰"""
     processed_dfs = []
     
-    # 检查是否有motif_classification列（motif模式）
     if "motif_classification" in df.columns:
-        df_CG = df[df["motif_classification"] == "CG"].copy()
-        df_CHH = df[df["motif_classification"] == "CHH"].copy()
-        df_CHG = df[df["motif_classification"] == "CHG"].copy()
+        df_nsun6 = df[df["motif_classification"] == "NSUN6"].copy()
+        df_nsun2 = df[df["motif_classification"] == "NSUN2"].copy()
+        print(f"  NSUN6: {len(df_nsun6)} sites")
+        print(f"  NSUN2: {len(df_nsun2)} sites")
 
-        if not df_CG.empty:
-            df_CG = get_motif(
-                df_CG, 0, 1, "CG", args.fa, args.output_prefix, args.modification_type
+        if not df_nsun6.empty:
+            df_nsun6 = get_motif(
+                df_nsun6, 2, 2, "NSUN6", args.fa, args.output_prefix, args.modification_type
             )
-            df_CG = check_base(
-                args.output_prefix, df_CG, "CG", 0, "C", args.modification_type
+            df_nsun6 = check_base(
+                args.output_prefix, df_nsun6, "NSUN6", 2, "C", args.modification_type
             )
-            processed_dfs.append(df_CG)
-        if not df_CHH.empty:
-            df_CHH = get_motif(
-                df_CHH, 0, 2, "CHH", args.fa, args.output_prefix, args.modification_type
+            processed_dfs.append(df_nsun6)
+            if args.motifPaint:
+                nsun6_path = f"{args.output_prefix}_m5C_motif_NSUN6.pdf"
+                plot_motif_logo(df_nsun6, 5, nsun6_path)
+                print(f"NSUN6 motif plot saved to {nsun6_path}")
+        else:
+            print("No NSUN6 motif found for m5C")
+
+        if not df_nsun2.empty:
+            df_nsun2 = get_motif(
+                df_nsun2, 5, 5, "NSUN2", args.fa, args.output_prefix, args.modification_type
             )
-            df_CHH = check_base(
-                args.output_prefix, df_CHH, "CHH", 0, "C", args.modification_type
+            df_nsun2 = check_base(
+                args.output_prefix, df_nsun2, "NSUN2", 5, "C", args.modification_type
             )
-            processed_dfs.append(df_CHH)
-        if not df_CHG.empty:
-            df_CHG = get_motif(
-                df_CHG, 0, 2, "CHG", args.fa, args.output_prefix, args.modification_type
-            )
-            df_CHG = check_base(
-                args.output_prefix, df_CHG, "CHG", 0, "C", args.modification_type
-            )
-            processed_dfs.append(df_CHG)
+            processed_dfs.append(df_nsun2)
+            if args.motifPaint:
+                nsun2_path = f"{args.output_prefix}_m5C_motif_NSUN2.pdf"
+                plot_motif_logo(df_nsun2, 11, nsun2_path)
+                print(f"NSUN2 motif plot saved to {nsun2_path}")
+        else:
+            print("No NSUN2 motif found for m5C")
     else:
-        # base模式：不按motif分类，直接处理所有位点
-        df = get_motif(df, 0, 1, "m5C", args.fa, args.output_prefix, args.modification_type)
-        df = check_base(args.output_prefix, df, "m5C", 0, "C", args.modification_type)
+        df = get_motif(df, 5, 5, "m5C", args.fa, args.output_prefix, args.modification_type)
+        df = check_base(args.output_prefix, df, "m5C", 5, "C", args.modification_type)
         processed_dfs.append(df)
 
     if processed_dfs:
@@ -268,58 +273,57 @@ def process_pseU(df, args):
     # 检查是否有motif_classification列（motif模式）
     if 'motif_classification' in df.columns:
         print("使用motif_classification列进行分组")
-        df1 = df[df['motif_classification'] == 'pus1'].copy()
-        df4 = df[df['motif_classification'] == 'pus4'].copy()
-        df7 = df[df['motif_classification'] == 'pus7'].copy()
-        
-        print(f"  pus1: {len(df1)} 个位点")
-        print(f"  pus4: {len(df4)} 个位点")
-        print(f"  pus7: {len(df7)} 个位点")
+        df_trub1 = df[df['motif_classification'] == 'TRUB1'].copy()
+        df_pus7t1 = df[df['motif_classification'] == 'PUS7_type1'].copy()
+        df_pus7t2 = df[df['motif_classification'] == 'PUS7_type2'].copy()
+        print(f"  TRUB1: {len(df_trub1)} sites")
+        print(f"  PUS7_type1: {len(df_pus7t1)} sites")
+        print(f"  PUS7_type2: {len(df_pus7t2)} sites")
 
-        if not df1.empty:
-            df1 = get_motif(
-                df1, 2, 0, "pus1", args.fa, args.output_prefix, args.modification_type
+        if not df_trub1.empty:
+            df_trub1 = get_motif(
+                df_trub1, 2, 2, "TRUB1", args.fa, args.output_prefix, args.modification_type
             )
-            df1 = check_base(
-                args.output_prefix, df1, "pus1", 2, "T", args.modification_type
+            df_trub1 = check_base(
+                args.output_prefix, df_trub1, "TRUB1", 2, "T", args.modification_type
             )
-            processed_dfs.append(df1)
+            processed_dfs.append(df_trub1)
             if args.motifPaint:
-                pus1_path = f"{args.output_prefix}_pseU_motif_pus1.pdf"
-                plot_motif_logo(df1, 3, pus1_path)
-                print(f"PUS1 motif plot saved to {pus1_path}")
+                trub1_path = f"{args.output_prefix}_pseU_motif_TRUB1.pdf"
+                plot_motif_logo(df_trub1, 5, trub1_path)
+                print(f"TRUB1 motif plot saved to {trub1_path}")
         else:
-            print("No PUS1 motif found for pseU")
+            print("No TRUB1 motif found for pseU")
 
-        if not df4.empty:
-            df4 = get_motif(
-                df4, 2, 3, "pus4", args.fa, args.output_prefix, args.modification_type
+        if not df_pus7t1.empty:
+            df_pus7t1 = get_motif(
+                df_pus7t1, 2, 2, "PUS7_type1", args.fa, args.output_prefix, args.modification_type
             )
-            df4 = check_base(
-                args.output_prefix, df4, "pus4", 2, "T", args.modification_type
+            df_pus7t1 = check_base(
+                args.output_prefix, df_pus7t1, "PUS7_type1", 2, "T", args.modification_type
             )
-            processed_dfs.append(df4)
+            processed_dfs.append(df_pus7t1)
             if args.motifPaint:
-                pus4_path = f"{args.output_prefix}_pseU_motif_pus4.pdf"
-                plot_motif_logo(df4, 6, pus4_path)
-                print(f"PUS4 motif plot saved to {pus4_path}")
+                pus7t1_path = f"{args.output_prefix}_pseU_motif_PUS7_type1.pdf"
+                plot_motif_logo(df_pus7t1, 5, pus7t1_path)
+                print(f"PUS7_type1 motif plot saved to {pus7t1_path}")
         else:
-            print("No PUS4 motif found for pseU")
+            print("No PUS7_type1 motif found for pseU")
 
-        if not df7.empty:
-            df7 = get_motif(
-                df7, 2, 2, "pus7", args.fa, args.output_prefix, args.modification_type
+        if not df_pus7t2.empty:
+            df_pus7t2 = get_motif(
+                df_pus7t2, 2, 2, "PUS7_type2", args.fa, args.output_prefix, args.modification_type
             )
-            df7 = check_base(
-                args.output_prefix, df7, "pus7", 2, "T", args.modification_type
+            df_pus7t2 = check_base(
+                args.output_prefix, df_pus7t2, "PUS7_type2", 2, "T", args.modification_type
             )
-            processed_dfs.append(df7)
+            processed_dfs.append(df_pus7t2)
             if args.motifPaint:
-                pus7_path = f"{args.output_prefix}_pseU_motif_pus7.pdf"
-                plot_motif_logo(df7, 5, pus7_path)
-                print(f"PUS7 motif plot saved to {pus7_path}")
+                pus7t2_path = f"{args.output_prefix}_pseU_motif_PUS7_type2.pdf"
+                plot_motif_logo(df_pus7t2, 5, pus7t2_path)
+                print(f"PUS7_type2 motif plot saved to {pus7t2_path}")
         else:
-            print("No PUS7 motif found for pseU")
+            print("No PUS7_type2 motif found for pseU")
     else:
         # base模式：不按motif分类，直接处理所有位点
         print("base模式：不按motif分类处理")
@@ -332,6 +336,8 @@ def process_pseU(df, args):
         output_cols = ["chrom", "pos_1base", "strand", "mod_num", "cov", "mod_rate"]
         if "motif" in merged_df.columns:
             output_cols.append("motif")
+        if "motif_classification" in merged_df.columns:
+            output_cols.append("motif_classification")
         return merged_df[output_cols]
     else:
         return pd.DataFrame()
@@ -340,15 +346,34 @@ def process_pseU(df, args):
 def process_inosine(df, args):
     """处理inosine修饰"""
     s, e = 1, 1
-    df = get_motif(
-        df, s, e, "inosine", args.fa, args.output_prefix, args.modification_type
-    )
+    df = get_motif(df, s, e, "inosine", args.fa, args.output_prefix, args.modification_type)
     df = check_base(args.output_prefix, df, "inosine", 1, "A", args.modification_type)
-
+    if args.motifPaint:
+        motif_path = f"{args.output_prefix}_inosine_motif.pdf"
+        plot_motif_logo(df, 3, motif_path)
+        print(f"Inosine motif plot saved to {motif_path}")
     output_cols = ["chrom", "pos_1base", "strand", "mod_num", "cov", "mod_rate"]
     if "motif" in df.columns:
         output_cols.append("motif")
     return df[output_cols]
+
+
+def process_2Ome(df, args):
+    """处理2'Ome修饰（2OmeA, 2OmeC, 2OmeU, 2OmeG）- 仅base模式"""
+    ome_config = {
+        "2OmeA": {"expected_base": "A"},
+        "2OmeC": {"expected_base": "C"},
+        "2OmeU": {"expected_base": "T"},
+        "2OmeG": {"expected_base": "G"},
+    }
+    cfg = ome_config[args.modification_type]
+    
+    df = get_motif(df, 0, 0, args.modification_type, args.fa, args.output_prefix, args.modification_type)
+    df = check_base(args.output_prefix, df, args.modification_type, 0, cfg["expected_base"], args.modification_type)
+    
+    output_cols = ["chrom", "pos_1base", "strand", "mod_num", "cov", "mod_rate"]
+    return df[output_cols]
+
 
 def cleanup_tmp_files(output_prefix, modification_type):
     """删除所有临时文件"""
@@ -372,7 +397,7 @@ def cleanup_tmp_files(output_prefix, modification_type):
         print(f"Cleaned up {len(all_tmp_files)} temporary files")
 
 
-if __name__ == "__main__":
+def main(args=None):
     # 抑制pandas警告（可选）
     warnings.filterwarnings("ignore", category=pd.errors.SettingWithCopyWarning)
 
@@ -397,7 +422,7 @@ if __name__ == "__main__":
         "--modification_type",
         type=str,
         required=True,
-        choices=["m6A", "m5C", "pseU", "inosine"],
+        choices=["m6A", "m5C", "pseU", "inosine", "2OmeA", "2OmeC", "2OmeU", "2OmeG"],
         help="Type of modification to process",
     )
     parser.add_argument(
@@ -410,7 +435,7 @@ if __name__ == "__main__":
         "--metaPlotR", action="store_true", help="Generate metaPlotR bed file"
     )
 
-    args = parser.parse_args()
+    args = parser.parse_args(args)
 
     try:
         # 查找并合并文件
@@ -428,6 +453,8 @@ if __name__ == "__main__":
             df_final = process_pseU(df_merged, args)
         elif args.modification_type == "inosine":
             df_final = process_inosine(df_merged, args)
+        elif args.modification_type in {"2OmeA", "2OmeC", "2OmeU", "2OmeG"}:
+            df_final = process_2Ome(df_merged, args)
 
         # 保存结果
         if not df_final.empty:
@@ -480,4 +507,7 @@ if __name__ == "__main__":
     except Exception as e:
         print(f"Error: {e}")
         sys.exit(1) 
-    # call(f'rm {args.output_prefix}*tmp*', shell=True)
+
+
+if __name__ == "__main__":
+    main()

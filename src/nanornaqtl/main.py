@@ -6,6 +6,16 @@ import threading
 import logging
 from datetime import datetime
 from nanornaqtl import __version__
+from nanornaqtl.scripts import getMapRead
+from nanornaqtl.scripts import pileupRead
+from nanornaqtl.scripts import calculateModRate
+from nanornaqtl.scripts import mergeModSites
+from nanornaqtl.scripts import getPASanalyzer
+from nanornaqtl.scripts import getIntronRetention
+from nanornaqtl.scripts import parallelModqtlProcessor
+from nanornaqtl.scripts import parallelPlQTLProcessor
+from nanornaqtl.scripts import parallel_iu_3au_qtlProcessor
+from nanornaqtl.scripts import parallelirqtlProcessor
 
 def setup_logging(output_dir, prefix):
     """
@@ -29,74 +39,75 @@ def setup_logging(output_dir, prefix):
     
     return logger, log_file
 
-
 def run_command(command_list, description=None, working_dir=None, logger=None):
-    """
-    执行外部shell命令，捕获输出到日志文件
-    - command_list: 命令及其参数的列表
-    - description: 命令的描述
-    - working_dir: 命令的执行目录
-    - logger: 日志记录器
-    """
     if description:
-        print(f"执行命令: {description}")
-    
+        timestamp = datetime.now().strftime('%H:%M:%S')
+        print(f"  [{timestamp}] {description}")
     if logger:
-        logger.info(f"执行命令: {' '.join(command_list)}")
-    
+        logger.info(f"开始: {description or '执行命令'}")
     try:
         result = subprocess.run(
-            command_list,
-            check=True,
-            text=True,
-            capture_output=True,
-            cwd=working_dir,
+            command_list, check=True, text=True,
+            capture_output=True, cwd=working_dir,
         )
-        
-        # 将子脚本的stdout和stderr写入日志
         if logger:
-            if result.stdout:
-                logger.info(f"[STDOUT]\n{result.stdout}")
-            if result.stderr:
-                logger.warning(f"[STDERR]\n{result.stderr}")
-        
-        print("命令执行成功。\n")
-
+            logger.info(f"完成: {description or '命令执行成功'}")
     except FileNotFoundError:
-        error_msg = f"错误: 命令 '{command_list[0]}' 未找到。请确保所需软件已安装并在系统的PATH中。"
-        print(error_msg, file=sys.stderr)
+        error_msg = f"错误: 命令 '{command_list[0]}' 未找到"
+        print(f"  ❌ {error_msg}", file=sys.stderr)
         if logger:
             logger.error(error_msg)
         sys.exit(1)
-        
     except subprocess.CalledProcessError as e:
-        error_msg = f"错误：命令执行失败！\n  命令: {' '.join(e.cmd)}\n  返回码: {e.returncode}"
-        print(error_msg, file=sys.stderr)
+        print(f"  ❌ 失败 (返回码: {e.returncode})", file=sys.stderr)
+        if logger:
+            logger.error(f"失败: {description or '命令执行失败'} (返回码: {e.returncode})")
+            if e.stderr:
+                logger.error(f"完整错误信息:\n{e.stderr}")
+        if e.stderr:
+            stderr_lines = e.stderr.strip().split('\n')
+            print(f"  错误摘要: {stderr_lines}", file=sys.stderr)
+        print(f"  详细信息见日志文件", file=sys.stderr)
+        sys.exit(1)
         
+
+def run_command_func(func, arg_list, description=None, working_dir=None, logger=None):
+    """调用内部模块函数（替代subprocess调用.py脚本）"""
+    if description:
+        timestamp = datetime.now().strftime('%H:%M:%S')
+        print(f"  [{timestamp}] {description}")
+    if logger:
+        logger.info(f"开始: {description or '执行命令'}")
+
+    original_dir = None
+    try:
+        if working_dir:
+            original_dir = os.getcwd()
+            os.chdir(working_dir)
+        func(arg_list)
+        if logger:
+            logger.info(f"完成: {description or '命令执行成功'}")
+    except SystemExit as e:
+        if e.code and e.code != 0:
+            error_msg = f"失败: {description or '命令执行失败'} (返回码: {e.code})"
+            print(f"  ❌ {error_msg}", file=sys.stderr)
+            if logger:
+                logger.error(error_msg)
+            sys.exit(1)
+    except Exception as e:
+        error_msg = f"失败: {description or '命令执行失败'} ({e})"
+        print(f"  ❌ {error_msg}", file=sys.stderr)
         if logger:
             logger.error(error_msg)
-            if e.stdout:
-                logger.error(f"[STDOUT]\n{e.stdout}")
-            if e.stderr:
-                logger.error(f"[STDERR]\n{e.stderr}")
-        
-        # 打印简要错误信息到控制台
-        print(f"  详细错误信息已写入日志文件", file=sys.stderr)
-        if e.stderr:
-            # 只打印stderr的最后几行到控制台
-            stderr_lines = e.stderr.strip().split('\n')
-            print(f"  错误摘要: {stderr_lines[-1] if stderr_lines else 'Unknown error'}", file=sys.stderr)
-        
         sys.exit(1)
+    finally:
+        if original_dir:
+            os.chdir(original_dir)
 
 
 def run_prep_workflow(args):
-    """
-    prep 功能的核心工作流。
-    根据用户输入，依次执行 getMapRead.py 和 samtools 命令，返回fastq、bam0、bam16、bam.bai。
-    """
     print("==============================================")
-    print(f"  nanornaqtl: 'prep' 工作流启动")
+    print(f"[prep] 工作流启动 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("==============================================")
 
     # 设置输出目录（提前，因为日志需要）
@@ -105,9 +116,6 @@ def run_prep_workflow(args):
     
     # 设置日志系统
     logger, log_file = setup_logging(output_dir_path, args.prefix)
-    print(f"日志文件: {log_file}")
-    logger.info(f"开始 prep 工作流")
-    logger.info(f"参数: {vars(args)}")
 
     # --- 1. 准备路径和文件名 ---
 
@@ -141,19 +149,9 @@ def run_prep_workflow(args):
         logger=logger
     )
 
-    # 构建所有需要用到的文件名
-    map0_bam = f"{prefix}_calls_sorted_map0.bam"
-    map16_bam = f"{prefix}_calls_sorted_map16.bam"
-    map_bam = f"{prefix}_calls_sorted_map.bam"
-    output_fastq = f"{prefix}.fastq"
+    map_bam_path = os.path.join(output_dir_path, f"{prefix}_map.sorted.bam")
+    output_fastq_path = os.path.join(output_dir_path, f"{prefix}_map.fastq")
 
-    # 找到 getMapRead.py 脚本的绝对路径
-    base_dir = os.path.dirname(os.path.realpath(__file__))
-    getMapRead_script_path = os.path.join(base_dir, "scripts", "getMapRead.py")
-    if not os.path.exists(getMapRead_script_path):
-        print(f"错误：无法找到脚本 {getMapRead_script_path}", file=sys.stderr)
-        print("请确认 'scripts/getMapRead.py' 文件在包内。", file=sys.stderr)
-        sys.exit(1)
 
     print("准备工作完成:")
     print(f"  - 输入BAM: {input_bam_path}")
@@ -163,47 +161,28 @@ def run_prep_workflow(args):
     # --- 2. 执行命令流程 ---
 
     # 步骤 1: 运行 getMapRead.py
-    cmd_getMapRead = [
-        "python",
-        getMapRead_script_path,
-        "-b",
-        tmp_sorted_bam_path,
-        "-p",
-        prefix,
-        "-t",
-        threads,
-        "-q",
-        str(args.min_mapq),
+    getMapRead_args = [
+        "-b", tmp_sorted_bam_path,
+        "-p", f"{output_dir_path}/{prefix}",
+        "-t", threads,
+        "-q", str(args.min_mapq),
+        "--min_qscore", str(args.min_qscore),
+        "-l", str(args.min_read_length),
     ]
-    # 在指定的输出目录中执行此命令
-    run_command(
-        cmd_getMapRead,
-        description="提取比对成功的reads...",
-        working_dir=output_dir_path,
-    )
+    if args.RNA_classification:
+        getMapRead_args.append("--RNA_classification")
+    if args.gtf:
+        getMapRead_args.extend(["-g", os.path.abspath(args.gtf)])
+    if args.filter_degraded:
+        getMapRead_args.append("--filter_degraded")
+        getMapRead_args.extend(["--tss_window", str(args.tss_window)])
+        getMapRead_args.extend(["--tss_min_count", str(args.tss_min_count)])
 
-    # 步骤 2: 为 getMapRead.py 生成的BAM文件建立索引
-    run_command(
-        ["samtools", "index", map0_bam],
-        description="为正链BAM建立索引...",
-        working_dir=output_dir_path,
-        logger=logger
-    )
-    run_command(
-        ["samtools", "index", map16_bam],
-        description="为反链BAM建立索引...",
-        working_dir=output_dir_path,
-        logger=logger
-    )
-    run_command(
-        ["samtools", "index", map_bam],
-        description="为最终BAM建立索引...",
-        working_dir=output_dir_path,
-        logger=logger
-    )
+    run_command_func(getMapRead.main, getMapRead_args, description="提取比对成功的reads...", logger=logger)
 
-    # 步骤 3: 从最终的比对BAM中提取FASTQ
-    cmd_fastq = ["samtools", "fastq", "-@", threads, "-0", output_fastq, map_bam]
+
+    # 步骤 2: 从最终的比对BAM中提取FASTQ
+    cmd_fastq = ["samtools", "fastq", "-@", threads, "-0", output_fastq_path, map_bam_path]
     run_command(
         cmd_fastq,
         description="从最终的比对BAM中提取FASTQ...",
@@ -212,11 +191,9 @@ def run_prep_workflow(args):
     )
 
     # --- 3. 清理临时文件 ---
-    print(f"\n--- 正在清理临时文件及其索引 ---")
     try:
         os.remove(tmp_sorted_bam_path)
         os.remove(f"{tmp_sorted_bam_path}.bai")  # 清理索引文件
-        print("临时文件清理完毕。")
     except OSError as e:
         print(
             f"警告：无法删除临时文件 {tmp_sorted_bam_path} 或其索引。错误: {e}",
@@ -224,19 +201,12 @@ def run_prep_workflow(args):
         )
 
     print("\n==============================================")
-    print("  'prep' 工作流全部执行完毕！")
-    print(f"  所有输出文件已生成在: {output_dir_path}")
-    print(f"  日志文件: {log_file}")
+    print(f"[prep] 完成 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"  输出目录: {output_dir_path}")
+    print(f"  日志: {log_file}")
     print("==============================================")
 
-
 def validate_phenotype_parameters(args):
-    """
-    验证每种分子表型分析所需的参数是否完整
-    现在大部分验证已经通过argparse的required参数处理，这里只做额外的逻辑检查
-    """
-    # 由于现在使用子解析器，必需的参数已经通过argparse自动验证
-    # 这里可以添加一些额外的逻辑验证，比如文件是否存在等
     pass
 
 
@@ -245,14 +215,14 @@ def run_pheno_workflow(args):
     pheno 功能的核心工作流。
     """
     print("==============================================")
-    print(f"  nanornaqtl: 'pheno' 工作流启动")
-    print(f"  分析分子表型: {args.phenotype}")
+    print(f"[pheno:{args.phenotype}] 工作流启动 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("==============================================")
 
     # 支持的分子表型列表
     allowed_phenotypes = {
         "m6A", "m5C", "pseU", "inosine",
-        "polyA_tail", "APA", "intron_retention",
+        "2OmeA", "2OmeC", "2OmeU", "2OmeG",
+        "polyA", "intron_retention",
     }
 
     if args.phenotype not in allowed_phenotypes:
@@ -272,48 +242,51 @@ def run_pheno_workflow(args):
     # 验证参数
     validate_phenotype_parameters(args)
 
-    # 获取脚本路径
-    base_dir = os.path.dirname(os.path.realpath(__file__))
-    scripts_dir = os.path.join(base_dir, "scripts")
-
     # 设置输出目录
     output_dir = os.path.abspath(args.output_dir)
     os.makedirs(output_dir, exist_ok=True)
 
     # 设置日志系统
     logger, log_file = setup_logging(output_dir, args.prefix)
-    print(f"日志文件: {log_file}")
-    logger.info(f"开始 {args.phenotype} 分子表型分析")
-    logger.info(f"参数: {vars(args)}")
 
     # 根据分子表型执行相应的分析流程
-    if args.phenotype in ["m6A", "m5C", "pseU", "inosine"]:
-        run_modification_analysis(args, scripts_dir, output_dir, logger)
-    elif args.phenotype == "polyA_tail":
-        run_polyA_analysis(args, scripts_dir, output_dir, logger)
-    elif args.phenotype == "APA":
-        run_APA_analysis(args, scripts_dir, output_dir, logger)
+    if args.phenotype in ["m6A", "m5C", "pseU", "inosine", "2OmeA", "2OmeC", "2OmeU", "2OmeG"]:
+        if not hasattr(args, 'motif'):
+            args.motif = False
+        if not hasattr(args, 'motifPaint'):
+            args.motifPaint = False
+        run_modification_analysis(args, output_dir, logger)
+    elif args.phenotype == "polyA":
+        run_polyA_analysis(args, output_dir, logger)
     elif args.phenotype == "intron_retention":
-        run_intron_retention_analysis(args, scripts_dir, output_dir, logger)
+        run_intron_retention_analysis(args, output_dir, logger)
 
     print("\n==============================================")
-    print(f"  '{args.phenotype}' 分子表型分析全部执行完毕！")
-    print(f"  所有输出文件已生成在: {output_dir}")
-    print(f"  日志文件: {log_file}")
+    print(f"[pheno:{args.phenotype}] 完成 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"  输出目录: {output_dir}")
+    print(f"  日志: {log_file}")
     print("==============================================")
 
 
-def run_modification_analysis(args, scripts_dir, output_dir, logger):
+def run_modification_analysis(args, output_dir, logger):
     """
     运行修饰位点分析（m6A, m5C, pseU, inosine）
     需要3步：pileupRead.py → calculateModRate.py → mergeModSites.py
     """
     phenotype = args.phenotype
+    ome_types = {"2OmeA", "2OmeC", "2OmeU", "2OmeG"}
+    if phenotype in ome_types:
+        if args.motif:
+            print(f"⚠️  警告: {phenotype} 只支持base模式，不支持motif模式，已自动切换为base模式")
+            args.motif = False
+        if args.motifPaint:
+            print(f"⚠️  警告: {phenotype} 不支持motifPaint，已自动关闭")
+            args.motifPaint = False
 
     # 从map.bam构建map0.bam和map16.bam的路径
-    bam_path = os.path.abspath(args.bam)
-    bam0_path = bam_path.replace(".bam", "0.bam")
-    bam16_path = bam_path.replace(".bam", "16.bam")
+    bam_abs = os.path.abspath(args.bam)
+    bam0_path = bam_abs.replace("_map.sorted.bam", "_map0.sorted.bam")
+    bam16_path = bam_abs.replace("_map.sorted.bam", "_map16.sorted.bam")
 
     # 检查BAM文件是否存在
     if not os.path.exists(bam0_path):
@@ -330,12 +303,9 @@ def run_modification_analysis(args, scripts_dir, output_dir, logger):
         sys.exit(1)
 
     # 第一步：运行pileupRead.py分别处理正负链
-    print(f"--- 1. 获取{phenotype}修饰位点 ---")
 
     # 正链分析 (strand +)
-    cmd_pos = [
-        "python",
-        os.path.join(scripts_dir, "pileupRead.py"),
+    pileup_pos_args = [
         "-o", args.prefix,
         "-b", bam0_path,
         "-s", "+",
@@ -346,16 +316,16 @@ def run_modification_analysis(args, scripts_dir, output_dir, logger):
         "--min_mapq", str(args.min_mapq),
     ]
     if args.motif:
-        cmd_pos.append("--motif")
+        pileup_pos_args.append("--motif")
 
-    run_command(
-        cmd_pos, description=f"获取{phenotype}修饰位点（正链）", working_dir=output_dir, logger=logger
+    run_command_func(
+        pileupRead.main, pileup_pos_args,
+        description=f"获取{phenotype}修饰位点（正链）",
+        working_dir=output_dir, logger=logger
     )
 
     # 负链分析 (strand -)
-    cmd_neg = [
-        "python",
-        os.path.join(scripts_dir, "pileupRead.py"),
+    pileup_neg_args = [
         "-o", args.prefix,
         "-b", bam16_path,
         "-s", "-",
@@ -366,14 +336,15 @@ def run_modification_analysis(args, scripts_dir, output_dir, logger):
         "--min_mapq", str(args.min_mapq),
     ]
     if args.motif:
-        cmd_neg.append("--motif")
+        pileup_neg_args.append("--motif")
 
-    run_command(
-        cmd_neg, description=f"获取{phenotype}修饰位点（负链）", working_dir=output_dir, logger=logger
+    run_command_func(
+        pileupRead.main, pileup_neg_args,
+        description=f"获取{phenotype}修饰位点（负链）",
+        working_dir=output_dir, logger=logger
     )
 
     # 第二步：运行calculateModRate.py计算修饰率
-    print(f"--- 2. 计算{phenotype}修饰率 ---")
 
     # 构建第一步输出文件名
     pos_file = (
@@ -388,8 +359,7 @@ def run_modification_analysis(args, scripts_dir, output_dir, logger):
     )
 
     # 正链计算修饰率
-    cmd_calc_pos = [
-        "python", os.path.join(scripts_dir, "calculateModRate.py"),
+    calc_pos_args = [
         "-b", bam0_path,
         "-f", pos_file,
         "-o", args.prefix,
@@ -401,16 +371,14 @@ def run_modification_analysis(args, scripts_dir, output_dir, logger):
         "--min_mapq", str(args.min_mapq),
     ]
 
-    run_command(
-        cmd_calc_pos,
+    run_command_func(
+        calculateModRate.main, calc_pos_args,
         description=f"计算{phenotype}修饰率（正链）",
-        working_dir=output_dir,
-        logger=logger
+        working_dir=output_dir, logger=logger
     )
 
     # 负链计算修饰率
-    cmd_calc_neg = [
-        "python", os.path.join(scripts_dir, "calculateModRate.py"),
+    calc_neg_args = [
         "-b", bam16_path,
         "-f", neg_file,
         "-o", args.prefix,
@@ -422,134 +390,114 @@ def run_modification_analysis(args, scripts_dir, output_dir, logger):
         "--min_mapq", str(args.min_mapq),
     ]
 
-    run_command(
-        cmd_calc_neg,
+    run_command_func(
+        calculateModRate.main, calc_neg_args,
         description=f"计算{phenotype}修饰率（负链）",
-        working_dir=output_dir,
-        logger=logger
+        working_dir=output_dir, logger=logger
     )
 
     # 第三步：合并正负链结果并绘制motif图
-    print(f"--- 第三步：合并{phenotype}结果 ---")
-
-    cmd_merge = [
-        "python",
-        os.path.join(scripts_dir, "mergeModSites.py"),
-        "-o",
-        args.prefix,
-        "-m",
-        phenotype,
-        "-f",
-        os.path.abspath(args.fasta),
+    merge_args = [
+        "-o", args.prefix,
+        "-m", phenotype,
+        "-f", os.path.abspath(args.fasta),
     ]
-
     if args.motifPaint and args.motif:
-        cmd_merge.append("--motifPaint")
+        merge_args.append("--motifPaint")
     elif args.motifPaint and not args.motif:
         print("⚠️  警告: --motifPaint 需要配合 --motif 使用")
         print("   当前未指定 --motif，将按 base 模式运行，跳过 motifPaint")
-
     if args.metaPlotR:
-        cmd_merge.append("--metaPlotR")
+        merge_args.append("--metaPlotR")
 
-    run_command(
-        cmd_merge,
+    run_command_func(
+        mergeModSites.main, merge_args,
         description=f"合并{phenotype}结果并生成motif图",
-        working_dir=output_dir,
-        logger=logger
+        working_dir=output_dir, logger=logger
     )
 
 
-def run_polyA_analysis(args, scripts_dir, output_dir, logger):
-    """运行polyA长度分析"""
-    print("--- 运行polyA长度分析 ---")
+def run_polyA_analysis(args, output_dir, logger):
+    """运行polyA尾长度和PAS位点联合分析"""
 
     bam_path = os.path.abspath(args.bam)
+    fasta_path = os.path.abspath(args.fasta)
 
-    cmd = [
-        "python",
-        os.path.join(scripts_dir, "getPolyAlen.py"),
-        "-b",
-        bam_path,
-        "-o",
-        args.prefix,
-        "-t",
-        str(args.threads),
-    ]
-
-    run_command(cmd, description="分析polyA长度", working_dir=output_dir, logger=logger)
-
-
-def run_APA_analysis(args, scripts_dir, output_dir, logger):
-    """运行APA分析"""
-    print("--- 运行APA分析 ---")
-
-    bam_path = os.path.abspath(args.bam)
-
-    # 检查参数：apadb和fasta必须提供其一
-    has_apadb = hasattr(args, 'apadb') and args.apadb is not None
-    has_fasta = hasattr(args, 'fasta') and args.fasta is not None
-
-    if not has_apadb and not has_fasta:
-        print("错误：必须提供 --apadb 或 --fasta 参数之一", file=sys.stderr)
-        print("  --apadb: 使用APAdb数据库进行APA注释", file=sys.stderr)
-        print("  --fasta: 从头识别APA位点（需要参考基因组）", file=sys.stderr)
+    # 从用户bam推导正负链bam路径
+    if "_map.sorted.bam" not in bam_path:
+        print("错误：BAM文件名必须包含 '_map.sorted.bam'", file=sys.stderr)
         sys.exit(1)
 
-    if has_apadb:
-        # 使用APAdb数据库
-        print("  使用APAdb数据库进行APA注释...")
-        cmd = [
-            "python",
-            os.path.join(scripts_dir, "getAPA.py"),
-            "-b",
-            bam_path,
-            "-o",
-            args.prefix,
-            "-a",
-            os.path.abspath(args.apadb),
-        ]
-    else:
-        # 从头识别APA位点
-        print("  从头识别APA位点...")
-        cmd = [
-            "python",
-            os.path.join(scripts_dir, "getAPA_nonapadb.py"),
-            "-b",
-            bam_path,
-            "-f",
-            os.path.abspath(args.fasta),
-            "-o",
-            os.path.join(output_dir, args.prefix),
-            "-d",
-            str(args.distance),
-            "-t",
-            str(args.threads),
-        ]
+    bam_forward = bam_path.replace("_map.sorted.bam", "_map0.sorted.bam")
+    bam_reverse = bam_path.replace("_map.sorted.bam", "_map16.sorted.bam")
 
-    run_command(cmd, description="分析APA", working_dir=output_dir, logger=logger)
+    for bp, label in [(bam_forward, "forward(flag=0)"), (bam_reverse, "reverse(flag=16)")]:
+        if not os.path.exists(bp):
+            print(f"错误：找不到{label} BAM文件: {bp}", file=sys.stderr)
+            sys.exit(1)
+
+    output_prefix = os.path.join(output_dir, args.prefix)
+
+    # 运行正链分析
+    fwd_args = [
+        "--bam", bam_forward,
+        "--strand", "forward",
+        "--fasta", fasta_path,
+        "--output", output_prefix,
+    ]
+    run_command_func(
+        getPASanalyzer.main, fwd_args,
+        description="分析正链polyA_length & PAS",
+        working_dir=output_dir, logger=logger
+    )
+
+    # 运行负链分析
+    rev_args = [
+        "--bam", bam_reverse,
+        "--strand", "reverse",
+        "--fasta", fasta_path,
+        "--output", output_prefix,
+    ]
+    run_command_func(
+        getPASanalyzer.main, rev_args,
+        description="分析负链polyA/PAS",
+        working_dir=output_dir, logger=logger
+    )
+
+    # 合并正负链结果
+    for suffix in ["_APAread.csv", "_APAres.csv", "_APAfailed.csv"]:
+        fwd_file = f"{output_prefix}_forward{suffix}"
+        rev_file = f"{output_prefix}_reverse{suffix}"
+        merged_file = f"{output_prefix}{suffix}"
+
+        with open(merged_file, "w") as out:
+            with open(fwd_file, "r") as f:
+                out.write(f.read())
+            with open(rev_file, "r") as f:
+                next(f)  # 跳过header
+                out.write(f.read())
+
+        # 删除中间文件
+        os.remove(fwd_file)
+        os.remove(rev_file)
 
 
-def run_intron_retention_analysis(args, scripts_dir, output_dir, logger):
+def run_intron_retention_analysis(args, output_dir, logger):
     """运行内含子滞留率分析"""
-    print("--- 运行内含子滞留率分析 ---")
 
     bam_path = os.path.abspath(args.bam)
 
-    cmd = [
-        "python",
-        os.path.join(scripts_dir, "getIntronRetention.py"),
-        "-g",
-        os.path.abspath(args.gtf),
-        "-b",
-        bam_path,
-        "-o",
-        output_dir,
-        "-p",
-        args.prefix,
+    ir_args = [
+        "-g", os.path.abspath(args.gtf),
+        "-b", bam_path,
+        "-o", output_dir,
+        "-p", args.prefix,
     ]
-
-    run_command(cmd, description="分析内含子滞留率", working_dir=output_dir, logger=logger)
+    run_command_func(
+        getIntronRetention.main, ir_args,
+        description="分析内含子滞留率",
+        working_dir=output_dir, logger=logger
+    )
 
 
 def run_qtl_workflow(args):
@@ -558,286 +506,158 @@ def run_qtl_workflow(args):
     根据用户指定的分子表型运行相应的QTL分析流程。
     """
     print("==============================================")
-    print(f"  nanornaqtl: 'qtl' 工作流启动")
-    print(f"  分析分子表型: {args.molecular_phenotype}")
+    print(f"[qtl:{args.molecular_phenotype}] 工作流启动 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
     print("==============================================")
+
+    output_dir = os.path.abspath(args.output_dir)
+    os.makedirs(output_dir, exist_ok=True)
+    logger, log_file = setup_logging(output_dir, args.prefix)
 
     # 根据分子表型执行相应的QTL分析
-    if args.molecular_phenotype in ["m6A", "m5C", "pseU", "inosine"]:
-        run_modification_qtl_analysis(args)
+    if args.molecular_phenotype in ["m6A", "m5C", "pseU", "inosine", "2OmeA", "2OmeC", "2OmeU", "2OmeG"]:
+        run_modification_qtl_analysis(args, output_dir, logger)
     elif args.molecular_phenotype == "polyA_tail":
-        run_polya_qtl_analysis(args)
+        run_polya_len_qtl_analysis(args, output_dir, logger)
     elif args.molecular_phenotype == "APA":
-        run_apa_qtl_analysis(args)
+        run_apa_qtl_analysis(args, output_dir, logger)
     elif args.molecular_phenotype == "isoform":
-        run_isoform_qtl_analysis(args)
+        run_isoform_qtl_analysis(args, output_dir, logger)
     elif args.molecular_phenotype == "intron_retention":
-        run_intron_retention_qtl_analysis(args)
+        run_intron_retention_qtl_analysis(args, output_dir, logger)
 
     print("\n==============================================")
-    print(f"  '{args.molecular_phenotype}' QTL分析全部执行完毕！")
-    print(f"  结果文件已生成")
+    print(f"[qtl:{args.molecular_phenotype}] 完成 - {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
+    print(f"  输出目录: {output_dir}")
+    print(f"  日志: {log_file}")
     print("==============================================")
 
 
-def run_modification_qtl_analysis(args):
+def run_modification_qtl_analysis(args, output_dir, logger):
     """
     运行修饰QTL分析（m6A, m5C, pseU, inosine）
     使用parallelModqtlProcessor.py的功能
     """
     print(f"--- 运行{args.molecular_phenotype}修饰QTL分析 ---")
 
-    # 获取脚本路径
-    base_dir = os.path.dirname(os.path.realpath(__file__))
-    parallel_script = os.path.join(base_dir, "scripts", "parallelModqtlProcessor.py")
-
-    if not os.path.exists(parallel_script):
-        print(f"错误：找不到脚本 {parallel_script}", file=sys.stderr)
-        sys.exit(1)
-
-    # 创建输出目录
-    output_dir = os.path.abspath(args.output_dir)
-    os.makedirs(output_dir, exist_ok=True)
-
     # 构建命令
-    cmd = [
-        "python",
-        parallel_script,
-        "-b",
-        os.path.abspath(args.bam),
-        "--snp_info",
-        os.path.abspath(args.snp_info),
-        "-o",
-        args.prefix,
-        "-csv",
-        os.path.abspath(args.modification_csv),
-        "-pkl",
-        os.path.abspath(args.read_mod_dict),
-        "--geno_size",
-        os.path.abspath(args.geno_size),
-        "-m",
-        args.molecular_phenotype,
-        "-q",
-        str(args.min_qscore),
-        "--threads",
-        str(args.threads),
-        "-c",
-        str(args.min_coverage),
-        "--mcmc_samples",
-        str(args.mcmc_samples)
+    qtl_args = [
+        "-b", os.path.abspath(args.bam),
+        "--snp_info", os.path.abspath(args.snp_info),
+        "-o", args.prefix,
+        "-csv", os.path.abspath(args.modification_csv),
+        "-pkl", os.path.abspath(args.read_mod_dict),
+        "--geno_size", os.path.abspath(args.geno_size),
+        "-m", args.molecular_phenotype,
+        "-q", str(args.min_qscore),
+        "--threads", str(args.threads),
+        "-c", str(args.min_coverage),
+        "--n_samples", str(args.n_samples),
     ]
-
     if args.keep_tmp:
-        cmd.append("--keep_tmp")
+        qtl_args.append("--keep_tmp")
 
-    run_command(
-        cmd,
+    run_command_func(
+        parallelModqtlProcessor.main, qtl_args,
         description=f"运行{args.molecular_phenotype}修饰QTL分析",
-        working_dir=output_dir,
+        working_dir=output_dir, logger = logger
     )
 
 
-def run_polya_qtl_analysis(args):
-    """
-    运行polyA尾长QTL分析
-    使用parallelPlQTLProcessor.py的功能
-    """
-    print("--- 运行polyA尾长QTL分析 ---")
-
-    # 获取脚本路径
-    base_dir = os.path.dirname(os.path.realpath(__file__))
-    parallel_script = os.path.join(base_dir, "scripts", "parallelPlQTLProcessor.py")
-
-    if not os.path.exists(parallel_script):
-        print(f"错误：找不到脚本 {parallel_script}", file=sys.stderr)
-        sys.exit(1)
-
-    # 创建输出目录
-    output_dir = os.path.abspath(args.output_dir)
-    os.makedirs(output_dir, exist_ok=True)
+def run_polya_len_qtl_analysis(args, output_dir, logger):
 
     # 构建命令
-    cmd = [
-        "python",
-        parallel_script,
-        "-b",
-        os.path.abspath(args.bam),
-        "--snp_info",
-        os.path.abspath(args.snp_info),
-        "-o",
-        args.prefix,
-        "-csv",
-        os.path.abspath(args.polya_csv),
-        "--geno_size",
-        os.path.abspath(args.geno_size),
-        "-q",
-        str(args.min_qscore),
-        "--min_coverage",
-        str(args.min_coverage),
-        "--mcmc_samples",
-        str(args.mcmc_samples),
-        "--threads",
-        str(args.threads),
+    qtl_args = [
+        "-b", os.path.abspath(args.bam),
+        "--snp_info", os.path.abspath(args.snp_info),
+        "-o", args.prefix,
+        "-csv", os.path.abspath(args.polya_csv),
+        "--geno_size", os.path.abspath(args.geno_size),
+        "-q", str(args.min_qscore),
+        "--min_coverage", str(args.min_coverage),
+        "--threads", str(args.threads),
     ]
     if args.keep_tmp:
-        cmd.append("--keep_tmp")
+        qtl_args.append("--keep_tmp")
 
-    run_command(cmd, description="运行polyA尾长QTL分析", working_dir=output_dir)
-
-
-def run_apa_qtl_analysis(args):
-    """
-    运行APA QTL分析
-    使用parallel_iu_3au_qtlProcessor.py的功能
-    """
-    print("——— 运行APA QTL分析 ———")
-
-    # 获取脚本路径
-    base_dir = os.path.dirname(os.path.realpath(__file__))
-    parallel_script = os.path.join(
-        base_dir, "scripts", "parallel_iu_3au_qtlProcessor.py"
+    run_command_func(
+        parallelPlQTLProcessor.main, qtl_args,
+        description="运行polyA尾长QTL分析",
+        working_dir=output_dir, logger=logger
     )
 
-    if not os.path.exists(parallel_script):
-        print(f"错误：找不到脚本 {parallel_script}", file=sys.stderr)
-        sys.exit(1)
 
-    # 创建输出目录
-    output_dir = os.path.abspath(args.output_dir)
-    os.makedirs(output_dir, exist_ok=True)
+def run_apa_qtl_analysis(args, output_dir, logger):
 
     # 构建命令
-    cmd = [
-        "python",
-        parallel_script,
-        "-b",
-        os.path.abspath(args.bam),
-        "--snp_info",
-        os.path.abspath(args.snp_info),
-        "-o",
-        args.prefix,
-        "-f",
-        os.path.abspath(args.read_overlap_file),
-        "--geno_size",
-        os.path.abspath(args.geno_size),
-        "-m",
-        "APA",
-        "-q",
-        str(args.min_qscore),
-        "-t",
-        str(args.threads),
-        "--min_coverage",
-        str(args.min_coverage),
-        "--mcmc_samples",
-        str(args.mcmc_samples)
+    qtl_args = [
+        "-b", os.path.abspath(args.bam),
+        "--snp_info", os.path.abspath(args.snp_info),
+        "-o", args.prefix,
+        "-f", os.path.abspath(args.read_overlap_file),
+        "--geno_size", os.path.abspath(args.geno_size),
+        "-m", "APA",
+        "-q", str(args.min_qscore),
+        "-t", str(args.threads),
+        "--min_coverage", str(args.min_coverage),
+        "--n_samples", str(args.n_samples),
     ]
-
     if args.keep_tmp:
-        cmd.append("--keep_tmp")
+        qtl_args.append("--keep_tmp")
 
-    run_command(cmd, description="运行APA QTL分析", working_dir=output_dir)
-
-
-def run_isoform_qtl_analysis(args):
-    """
-    运行isoform QTL分析
-    使用parallel_iu_3au_qtlProcessor.py的功能
-    """
-    print("——— 运行isoform QTL分析 ———")
-
-    # 获取脚本路径
-    base_dir = os.path.dirname(os.path.realpath(__file__))
-    parallel_script = os.path.join(
-        base_dir, "scripts", "parallel_iu_3au_qtlProcessor.py"
+    run_command_func(
+        parallel_iu_3au_qtlProcessor.main, qtl_args,
+        description="运行APA QTL分析",
+        working_dir=output_dir, logger=logger
     )
 
-    if not os.path.exists(parallel_script):
-        print(f"错误：找不到脚本 {parallel_script}", file=sys.stderr)
-        sys.exit(1)
 
-    # 创建输出目录
-    output_dir = os.path.abspath(args.output_dir)
-    os.makedirs(output_dir, exist_ok=True)
+def run_isoform_qtl_analysis(args, output_dir, logger):
 
     # 构建命令
-    cmd = [
-        "python",
-        parallel_script,
-        "-b",
-        os.path.abspath(args.bam),
-        "--snp_info",
-        os.path.abspath(args.snp_info),
-        "-o",
-        args.prefix,
-        "-f",
-        os.path.abspath(args.read_overlap_file),
-        "--geno_size",
-        os.path.abspath(args.geno_size),
-        "-m",
-        "isoform",
-        "-q",
-        str(args.min_qscore),
-        "-t",
-        str(args.threads),
-        "--min_coverage",
-        str(args.min_coverage),
-        "--mcmc_samples",
-        str(args.mcmc_samples)
+    qtl_args = [
+        "-b", os.path.abspath(args.bam),
+        "--snp_info", os.path.abspath(args.snp_info),
+        "-o", args.prefix,
+        "-f", os.path.abspath(args.read_overlap_file),
+        "--geno_size", os.path.abspath(args.geno_size),
+        "-m", "isoform",
+        "-q", str(args.min_qscore),
+        "-t", str(args.threads),
+        "--min_coverage", str(args.min_coverage),
+        "--n_samples", str(args.n_samples),
     ]
-
     if args.keep_tmp:
-        cmd.append("--keep_tmp")
+        qtl_args.append("--keep_tmp")
 
-    run_command(cmd, description="运行isoform QTL分析", working_dir=output_dir)
+    run_command_func(
+        parallel_iu_3au_qtlProcessor.main, qtl_args,
+        description="运行isoform QTL分析",
+        working_dir=output_dir, logger=logger
+    )
 
 
-def run_intron_retention_qtl_analysis(args):
-    """
-    运行内含子滞留QTL分析
-    使用parallelirqtlProcessor.py的功能
-    """
-    print("——— 运行内含子滞留QTL分析 ———")
-
-    # 获取脚本路径
-    base_dir = os.path.dirname(os.path.realpath(__file__))
-    parallel_script = os.path.join(base_dir, "scripts", "parallelirqtlProcessor.py")
-
-    if not os.path.exists(parallel_script):
-        print(f"错误：找不到脚本 {parallel_script}", file=sys.stderr)
-        sys.exit(1)
-
-    # 创建输出目录
-    output_dir = os.path.abspath(args.output_dir)
-    os.makedirs(output_dir, exist_ok=True)
+def run_intron_retention_qtl_analysis(args, output_dir, logger):
 
     # 构建命令
-    cmd = [
-        "python",
-        parallel_script,
-        "-b",
-        os.path.abspath(args.bam),
-        "--snp_info",
-        os.path.abspath(args.snp_info),
-        "-o",
-        args.prefix,
-        "-csv",
-        os.path.abspath(args.ir_csv),
-        "--geno_size",
-        os.path.abspath(args.geno_size),
-        "-q",
-        str(args.min_qscore),
-        "--min_coverage",
-        str(args.min_coverage),
-        "--mcmc_samples",
-        str(args.mcmc_samples),
-        "--threads",
-        str(args.threads),
+    qtl_args = [
+        "-b", os.path.abspath(args.bam),
+        "--snp_info", os.path.abspath(args.snp_info),
+        "-o", args.prefix,
+        "-csv", os.path.abspath(args.ir_csv),
+        "--geno_size", os.path.abspath(args.geno_size),
+        "-q", str(args.min_qscore),
+        "--min_coverage", str(args.min_coverage),
+        "--mcmc_samples", str(args.n_samples),
+        "--threads", str(args.threads),
     ]
-
     if args.keep_tmp:
-        cmd.append("--keep_tmp")
+        qtl_args.append("--keep_tmp")
 
-    run_command(cmd, description="运行内含子滞留QTL分析", working_dir=output_dir)
+    run_command_func(
+        parallelirqtlProcessor.main, qtl_args,
+        description="运行内含子滞留QTL分析",
+        working_dir=output_dir, logger=logger
+    )
 
 
 def main():
@@ -876,6 +696,34 @@ def main():
         type=int,
         default=0,
         help="最小比对质量分数 (默认: 0)。",
+    )
+    parser_prep.add_argument(
+        "--min_qscore", type=float, default=0,
+        help="最小read测序质量分数 (默认: 0)。",
+    )
+    parser_prep.add_argument(
+        "-l", "--min_read_length", type=int, default=0,
+        help="最小read长度 (默认: 0)。",
+    )
+    parser_prep.add_argument(
+        "--RNA_classification", action="store_true",
+        help="启用RNA类型分类（需要配合 -g/--gtf）。",
+    )
+    parser_prep.add_argument(
+        "-g", "--gtf", default=None,
+        help="基因注释文件(GTF/GFF)，用于RNA类型分类。",
+    )
+    parser_prep.add_argument(
+        "--filter_degraded", action="store_true",
+        help="[BETA] 启用5'端降解分析。",
+    )
+    parser_prep.add_argument(
+        "--tss_window", type=int, default=50,
+        help="5'端降解分析检测窗口大小 (默认: 50)。",
+    )
+    parser_prep.add_argument(
+        "--tss_min_count", type=int, default=3,
+        help="5'端降解分析调用最小read数 (默认: 3)。",
     )
     # 将 prep 子命令与它的执行函数 `run_prep_workflow` 绑定起来
     parser_prep.set_defaults(func=run_prep_workflow)
@@ -1070,26 +918,48 @@ def main():
     )
     parser_inosine.set_defaults(func=run_pheno_workflow)
 
-    # === polyA尾长度分析 ===
+    # === 2'Ome修饰位点分析 ===
+    for ome_name, ome_help in [
+        ("2OmeA", "2'-O-甲基腺苷修饰位点识别（仅base模式）"),
+        ("2OmeC", "2'-O-甲基胞苷修饰位点识别（仅base模式）"),
+        ("2OmeU", "2'-O-甲基尿苷修饰位点识别（仅base模式）"),
+        ("2OmeG", "2'-O-甲基鸟苷修饰位点识别（仅base模式）"),
+    ]:
+        parser_ome = pheno_subparsers.add_parser(
+            ome_name,
+            help=ome_help,
+            description=f"nanornaqtl pheno {ome_name}: 进行{ome_name}修饰位点的检测和分析",
+        )
+        add_common_args(parser_ome)
+        parser_ome.add_argument(
+            "-f", "--fasta", required=True, help="参考基因组fasta文件路径"
+        )
+        parser_ome.add_argument(
+            "--mod_threshold", type=float, default=0.75, help="修饰阈值（默认: 0.75）"
+        )
+        parser_ome.add_argument(
+            "--min_qscore", type=int, default=10, help="修饰位点最小碱基质量分数（默认: 10）"
+        )
+        parser_ome.add_argument(
+            "--min_rate", type=float, default=0.1, help="修饰位点最小修饰率（默认: 0.1）"
+        )
+        parser_ome.add_argument(
+            "--min_cov", type=int, default=5, help="修饰位点最小覆盖度（默认: 5）"
+        )
+        parser_ome.add_argument(
+            "--metaPlotR", action="store_true", help="可选，是否生成MetaPlotR所需的bed文件"
+        )
+        parser_ome.set_defaults(func=run_pheno_workflow)
+
+    # === polyA/PAS联合分析 ===
     parser_polya = pheno_subparsers.add_parser(
-        "polyA_tail",
-        help="polyA尾长度分析",
-        description="nanornaqtl pheno polyA_tail: 分析转录本的polyA尾长度分布",
+        "polyA",
+        help="polyA尾长度与PAS位点联合分析",
+        description="nanornaqtl pheno polyA: 分析转录本的polyA尾长度和多聚腺苷酸化信号位点",
     )
     add_common_args(parser_polya)
+    parser_polya.add_argument("-f", "--fasta", required=True, help="参考基因组fasta文件路径（必须有.fai索引）")
     parser_polya.set_defaults(func=run_pheno_workflow)
-
-    # === APA分析 ===
-    parser_apa = pheno_subparsers.add_parser(
-        "APA",
-        help="多聚腺苷酸化位点分析",
-        description="nanornaqtl pheno APA: 分析选择性多聚腺苷酸化位点",
-    )
-    add_common_args(parser_apa)
-    parser_apa.add_argument("--apadb", required=False, help="APAdb bed文件路径（使用APAdb数据库进行APA注释， 与--fasta二选一）")
-    parser_apa.add_argument("-f", "--fasta", required=False, help="参考基因组fasta文件路径（从头识别APA，与--apadb二选一）")
-    parser_apa.add_argument("-d", "--distance", type=int, default=50, help="APA位点合并窗口大小（默认: 50bp，仅在使用--fasta时生效）")
-    parser_apa.set_defaults(func=run_pheno_workflow)
 
     # === 内含子滞留率分析 ===
     parser_ir = pheno_subparsers.add_parser(
@@ -1149,10 +1019,10 @@ def main():
             help="最小总覆盖度（默认: 8）",
         )
         parser.add_argument(
-            "--mcmc_samples",
+            "--n_samples",
             type=int,
             default=2000,
-            help="MCMC采样数(default=2000)"
+            help="采样数(default=2000)"
         )
         parser.add_argument(
             "-q",
@@ -1241,6 +1111,30 @@ def main():
         help="修饰read字典PKL文件路径（来自pheno步骤）",
     )
     parser_inosine_qtl.set_defaults(func=run_qtl_workflow)
+    # === 2'Ome修饰QTL分析 ===
+    for ome_name, ome_help in [
+        ("2OmeA", "2'-O-甲基腺苷修饰QTL识别"),
+        ("2OmeC", "2'-O-甲基胞苷修饰QTL识别"),
+        ("2OmeU", "2'-O-甲基尿苷修饰QTL识别"),
+        ("2OmeG", "2'-O-甲基鸟苷修饰QTL识别"),
+    ]:
+        parser_ome_qtl = qtl_subparsers.add_parser(
+            ome_name,
+            help=ome_help,
+            description=f"nanornaqtl qtl {ome_name}: 进行{ome_name}修饰位点的QTL分析",
+        )
+        add_common_qtl_args(parser_ome_qtl)
+        parser_ome_qtl.add_argument(
+            "--modification_csv",
+            required=True,
+            help=f"{ome_name}修饰位点结果CSV文件路径（来自pheno步骤）",
+        )
+        parser_ome_qtl.add_argument(
+            "--read_mod_dict",
+            required=True,
+            help="修饰read字典PKL文件路径（来自pheno步骤）",
+        )
+        parser_ome_qtl.set_defaults(func=run_qtl_workflow)
 
     # === polyA尾长QTL分析 ===
     parser_polya_qtl = qtl_subparsers.add_parser(
@@ -1250,7 +1144,7 @@ def main():
     )
     add_common_qtl_args(parser_polya_qtl)
     parser_polya_qtl.add_argument(
-        "--polya_csv", required=True, help="polyA尾长结果CSV文件路径（来自pheno步骤）"
+        "--polya_csv", required=True, help="polyA尾长结果CSV文件路径（来自pheno步骤，*_APAread.csv）"
     )
     parser_polya_qtl.set_defaults(func=run_qtl_workflow)
 
@@ -1264,7 +1158,7 @@ def main():
     parser_apa_qtl.add_argument(
         "--read_overlap_file",
         required=True,
-        help="read与APA位点的重叠文件路径（来自pheno步骤，*_APA_result.csv）",
+        help="read与APA位点的重叠文件路径（来自pheno步骤，*_APAread.csv）",
     )
     parser_apa_qtl.set_defaults(func=run_qtl_workflow)
 

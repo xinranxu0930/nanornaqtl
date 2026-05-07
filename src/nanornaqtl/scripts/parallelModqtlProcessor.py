@@ -7,13 +7,13 @@
 import os
 import sys
 import argparse
-import subprocess
 import pandas as pd
 import glob
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
+from nanornaqtl.scripts import callmodQTL
 import time
 import logging
+from concurrent.futures import ProcessPoolExecutor, as_completed
 
 # 配置日志
 logging.basicConfig(
@@ -34,7 +34,7 @@ def setup_argparse():
         "--bam",
         type=str,
         required=True,
-        help="BAM文件路径 (例如: *_calls_sorted_map.bam)",
+        help="BAM文件路径 (例如: *_map.sorted.bam)",
     )
     parser.add_argument("--snp_info", type=str, required=True, help="SNP信息文件路径")
     parser.add_argument(
@@ -65,7 +65,7 @@ def setup_argparse():
         "--modification_type",
         type=str,
         required=True,
-        choices=["m6A", "m5C", "pseU", "inosine"],
+        choices=["m6A", "m5C", "pseU", "inosine", "2OmeA", "2OmeC", "2OmeU", "2OmeG"],
         help="修饰类型",
     )
 
@@ -77,7 +77,7 @@ def setup_argparse():
         "-c", "--min_coverage", type=int, default=8, help="最小总覆盖度 (默认: 8)"
     )
     parser.add_argument(
-        "--mcmc_samples",type=int,default=1000,help="MCMC采样数(default=1000)"
+        "--n_samples",type=int,default=1000,help="MCMC采样数(default=1000)"
     )
     parser.add_argument("--threads", type=int, default=4, help="并行线程数 (默认: 4)")
     parser.add_argument("--keep_tmp", action="store_true", help="保留临时文件")
@@ -86,8 +86,8 @@ def setup_argparse():
 
 
 def get_bam_files(base_bam_path):
-    plus_strand_bam = base_bam_path.replace(".bam", "0.bam")
-    minus_strand_bam = base_bam_path.replace(".bam", "16.bam")
+    plus_strand_bam = base_bam_path.replace("_map.sorted.bam", "_map0.sorted.bam")
+    minus_strand_bam = base_bam_path.replace("_map.sorted.bam", "_map16.sorted.bam")
 
     # 检查文件是否存在
     if not os.path.exists(plus_strand_bam):
@@ -127,71 +127,42 @@ def generate_tasks(args):
 def run_single_task(task_info):
     """
     运行单个QTL处理任务
-
-    Args:
-        task_info: 包含任务信息和参数的元组
-
-    Returns:
-        tuple: (任务标识, 是否成功, 输出文件路径或错误信息)
     """
     (chrom, strand, bam_file), args = task_info
 
     task_id = f"{chrom}_{strand}"
 
     try:
-        # 获取当前脚本所在目录
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        callmodqtl_script = os.path.join(current_dir, "callmodQTL.py")
-
-        # 构建命令
-        cmd = [
-            "python",
-            callmodqtl_script,
-            "-b",
-            bam_file,
-            "--snp_info",
-            args.snp_info,
-            "-o",
-            args.output_prefix,
-            "-csv",
-            args.modification,
-            "-pkl",
-            args.read_mod_dict,
-            "-c",
-            chrom,
-            "-s",
-            strand,
-            "--geno_size",
-            args.geno_size,
-            "-q",
-            str(args.min_qscore),
-            "-m",
-            args.modification_type,
-            "--min_coverage",
-            str(args.min_coverage),
-            "--mcmc_samples",
-            str(args.mcmc_samples),
+        # 构建参数列表
+        arg_list = [
+            "-b", bam_file,
+            "--snp_info", args.snp_info,
+            "-o", args.output_prefix,
+            "-csv", args.modification,
+            "-pkl", args.read_mod_dict,
+            "-c", chrom,
+            "-s", strand,
+            "--geno_size", args.geno_size,
+            "-q", str(args.min_qscore),
+            "-m", args.modification_type,
+            "--min_coverage", str(args.min_coverage),
+            "--n_samples", str(args.n_samples),
         ]
 
         logger.info(f"开始处理任务: {task_id}")
 
-        # 执行命令
-        result = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        # 直接调用callmodQTL.main
+        callmodQTL.main(arg_list)
 
-        if result.returncode == 0:
-            # 构建预期的输出文件路径
-            output_file = f"{args.output_prefix}_{args.modification_type}QTL_{chrom}_{strand}.csv"
+        # 构建预期的输出文件路径
+        output_file = f"{args.output_prefix}_{args.modification_type}QTL_{chrom}_{strand}.csv"
 
-            if os.path.exists(output_file):
-                logger.info(f"任务 {task_id} 完成，生成文件: {output_file}")
-                return task_id, True, output_file
-            else:
-                logger.warning(f"任务 {task_id} 执行成功但未生成输出文件")
-                return task_id, False, "输出文件不存在"
+        if os.path.exists(output_file):
+            logger.info(f"任务 {task_id} 完成，生成文件: {output_file}")
+            return task_id, True, output_file
         else:
-            error_msg = f"命令执行失败: {result.stderr}"
-            logger.error(f"任务 {task_id} 失败: {error_msg}")
-            return task_id, False, error_msg
+            logger.warning(f"任务 {task_id} 执行成功但未生成输出文件")
+            return task_id, False, "输出文件不存在"
 
     except Exception as e:
         error_msg = f"任务执行异常: {str(e)}"
@@ -278,10 +249,10 @@ def merge_results(output_prefix, modification_type, successful_files, keep_tmp=F
     return final_output
 
 
-def main():
+def main(args=None):
     """主函数"""
     parser = setup_argparse()
-    args = parser.parse_args()
+    args = parser.parse_args(args)
 
     logger.info("=" * 50)
     logger.info("开始并行QTL处理任务")
@@ -301,12 +272,6 @@ def main():
             if not os.path.exists(file_path):
                 raise FileNotFoundError(f"输入文件不存在: {file_path}")
 
-        # 验证callmodQTL.py脚本文件
-        current_dir = os.path.dirname(os.path.abspath(__file__))
-        callmodqtl_script = os.path.join(current_dir, "callmodQTL.py")
-        if not os.path.exists(callmodqtl_script):
-            raise FileNotFoundError(f"QTL脚本不存在: {callmodqtl_script}")
-
         # 生成任务列表
         tasks = generate_tasks(args)
 
@@ -319,7 +284,7 @@ def main():
 
         logger.info(f"使用 {args.threads} 个线程并行处理...")
 
-        with ThreadPoolExecutor(max_workers=args.threads) as executor:
+        with ProcessPoolExecutor(max_workers=args.threads) as executor:
             # 提交所有任务
             future_to_task = {
                 executor.submit(run_single_task, task_info): task_info[0]

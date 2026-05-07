@@ -330,7 +330,7 @@ def calculate_intron_retention(output_dir, output_prefix):
     print("内含子滞留率计算完成!")
 
 
-def main():
+def main(args=None):
     parser = argparse.ArgumentParser(
         description="内含子滞留率分析流程 - 整合GTF处理、BAM过滤和内含子滞留率计算",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -348,7 +348,7 @@ def main():
     parser.add_argument("-b", "--bam", required=True, help="输入BAM文件路径")
     parser.add_argument("-o", "--output", required=True, help="输出目录路径")
     parser.add_argument("-p", "--output_prefix", required=True, help="输出文件前缀")
-    args = parser.parse_args()
+    args = parser.parse_args(args)
 
     # 检查输入文件
     if not os.path.exists(args.gtf):

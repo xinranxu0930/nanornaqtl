@@ -8,6 +8,7 @@ import ast
 import numpy as np
 import json
 from scipy.stats import gaussian_kde
+from scipy.special import betaln, gammaln
 
 warnings.filterwarnings("ignore")
 
@@ -117,13 +118,174 @@ def get_haplotypes(snp_base, read_st_dict, snp_file_dict_res):
     else:
         return None
 
+from scipy.special import betaln, gammaln
 
-def bayesian_irqtl_single_snp(row, mcmc_samples=2000, random_seed=42):
+
+def _log_beta_binomial_marginal(n_success, n_total, alpha_prior=1.0, beta_prior=1.0):
     """
-    基于分布差异的贝叶斯内含子滞留率QTL分析
-    """
-    np.random.seed(random_seed)
+    计算Beta-Binomial模型的对数边际似然 log P(data | alpha, beta)
     
+    用于零膨胀层(BF_zero)的解析计算
+    """
+    return (gammaln(n_total + 1) - gammaln(n_success + 1) - gammaln(n_total - n_success + 1) +
+            betaln(n_success + alpha_prior, n_total - n_success + beta_prior) -
+            betaln(alpha_prior, beta_prior))
+
+
+def _log_beta_marginal_grid(ir_values, log_alpha_grid, log_beta_grid):
+    """
+    在(alpha, beta)二维网格上计算Beta分布的对数边际似然
+    log P(data) = log integral P(data | alpha, beta) * P(alpha, beta) d_alpha d_beta
+    
+    使用弱信息先验 alpha, beta ~ Gamma(2, 0.1)，对数空间网格积分
+    """
+    if len(ir_values) == 0:
+        return 0.0
+    
+    ir_clip = np.clip(ir_values, 1e-6, 1 - 1e-6)
+    sum_log_x = np.sum(np.log(ir_clip))
+    sum_log_1mx = np.sum(np.log(1 - ir_clip))
+    n = len(ir_values)
+    
+    A, B = np.meshgrid(log_alpha_grid, log_beta_grid, indexing='ij')
+    alphas = np.exp(A)
+    betas = np.exp(B)
+    
+    # 对数似然: n*[lgamma(a+b)-lgamma(a)-lgamma(b)] + (a-1)*sum_log_x + (b-1)*sum_log_1mx
+    log_lik = (n * (gammaln(alphas + betas) - gammaln(alphas) - gammaln(betas)) +
+               (alphas - 1) * sum_log_x + (betas - 1) * sum_log_1mx)
+    
+    # Gamma(2, 0.1) 先验的对数密度: log(rate^shape/Gamma(shape)) + (shape-1)*log(x) - rate*x
+    # shape=2, rate=0.1
+    log_prior = (2 * np.log(0.1) - gammaln(2) + 1 * (A + B) - 0.1 * (alphas + betas))
+    
+    # 对数空间网格积分: 雅可比 = alpha*beta（因为是log空间均匀网格）
+    d_log_a = log_alpha_grid[1] - log_alpha_grid[0]
+    d_log_b = log_beta_grid[1] - log_beta_grid[0]
+    
+    log_integrand = log_lik + log_prior + A + B  # +A+B 是 d_alpha d_beta = alpha*beta * d_log_a d_log_b
+    
+    # log-sum-exp 数值稳定
+    max_val = np.max(log_integrand)
+    log_marg = max_val + np.log(np.sum(np.exp(log_integrand - max_val))) + np.log(d_log_a) + np.log(d_log_b)
+    
+    return log_marg
+
+
+def _compute_zero_inflated_beta_bf(A1_ir, A2_ir, n_mc=5000, random_seed=42):
+    """
+    计算两层零膨胀Beta模型的BF和后验效应量
+    
+    返回: dict包含 bf_total, bf_zero, bf_intensity, beta, se
+    """
+    rng = np.random.default_rng(random_seed)
+    
+    n1, n2 = len(A1_ir), len(A2_ir)
+    n1_zero = int(np.sum(A1_ir == 0))
+    n2_zero = int(np.sum(A2_ir == 0))
+    n1_nonzero = n1 - n1_zero
+    n2_nonzero = n2 - n2_zero
+    
+    # ===== 第一层: 零膨胀层 BF (Beta-Binomial 解析) =====
+    # H0: 两组共享同一个 pi (mature比例)
+    # H1: 两组各有独立的 pi
+    log_marg_h0_zero = _log_beta_binomial_marginal(
+        n1_zero + n2_zero, n1 + n2, 1.0, 1.0
+    )
+    log_marg_h1_zero = (
+        _log_beta_binomial_marginal(n1_zero, n1, 1.0, 1.0) +
+        _log_beta_binomial_marginal(n2_zero, n2, 1.0, 1.0)
+    )
+    log_bf_zero = log_marg_h1_zero - log_marg_h0_zero
+    bf_zero = np.exp(np.clip(log_bf_zero, -50, 50))
+    
+    # ===== 第二层: 强度层 BF (Beta 二维网格积分) =====
+    # fallback: 合计非零read < 3 时,该层无证据
+    A1_nz = A1_ir[A1_ir > 0]
+    A2_nz = A2_ir[A2_ir > 0]
+    
+    if (n1_nonzero + n2_nonzero) < 3 or n1_nonzero == 0 or n2_nonzero == 0:
+        bf_intensity = 1.0
+        log_bf_intensity = 0.0
+    else:
+        # 对数空间网格: alpha, beta in [0.1, 100]
+        log_alpha_grid = np.linspace(np.log(0.1), np.log(100), 50)
+        log_beta_grid = np.linspace(np.log(0.1), np.log(100), 50)
+        
+        log_marg_h0_int = _log_beta_marginal_grid(
+            np.concatenate([A1_nz, A2_nz]), log_alpha_grid, log_beta_grid
+        )
+        log_marg_h1_int = (
+            _log_beta_marginal_grid(A1_nz, log_alpha_grid, log_beta_grid) +
+            _log_beta_marginal_grid(A2_nz, log_alpha_grid, log_beta_grid)
+        )
+        log_bf_intensity = log_marg_h1_int - log_marg_h0_int
+        bf_intensity = np.exp(np.clip(log_bf_intensity, -50, 50))
+    
+    # ===== 总 BF =====
+    bf_total = bf_zero * bf_intensity
+    bf_total = min(bf_total, 1e10)  # 数值上限,避免inf
+    
+    # ===== 效应量: 后验整体IR均值的logit差 (A1 - A2) =====
+    # pi 后验 ~ Beta(1+n_nonzero, 1+n_zero) (注: pi=触发IR的概率,即非零比例)
+    pi1_samples = rng.beta(1 + n1_nonzero, 1 + n1_zero, n_mc)
+    pi2_samples = rng.beta(1 + n2_nonzero, 1 + n2_zero, n_mc)
+    
+    # 强度层后验: 用矩估计+拉普拉斯近似采样,样本量足够时近似为正态
+    # 简化: 样本足够时直接从经验分布的Beta矩估计采样
+    def _sample_beta_mean_posterior(ir_nonzero, n_samples, rng):
+        if len(ir_nonzero) < 2:
+            # fallback: 用先验Beta(1,1) -> mean=0.5
+            return rng.uniform(0.01, 0.99, n_samples)
+        m = np.mean(ir_nonzero)
+        v = np.var(ir_nonzero, ddof=1)
+        # 矩估计 alpha, beta
+        if v >= m * (1 - m) or v <= 0:
+            v = m * (1 - m) * 0.5  # 安全兜底
+        common = m * (1 - m) / v - 1
+        a_hat = max(m * common, 0.5)
+        b_hat = max((1 - m) * common, 0.5)
+        # 后验近似为 Beta(a_hat*n, b_hat*n) 的均值采样
+        n = len(ir_nonzero)
+        # Beta均值的后验近似: 用Beta(sum_x*scale, sum_1mx*scale)采样近似
+        sum_x = np.sum(ir_nonzero)
+        sum_1mx = np.sum(1 - ir_nonzero)
+        return rng.beta(sum_x + a_hat, sum_1mx + b_hat, n_samples)
+    
+    mu1_nonzero = _sample_beta_mean_posterior(A1_nz, n_mc, rng) if n1_nonzero >= 2 else np.full(n_mc, np.mean(A1_nz) if n1_nonzero > 0 else 0.5)
+    mu2_nonzero = _sample_beta_mean_posterior(A2_nz, n_mc, rng) if n2_nonzero >= 2 else np.full(n_mc, np.mean(A2_nz) if n2_nonzero > 0 else 0.5)
+    
+    # 整体IR均值 = pi * mu_nonzero
+    mean_ir1_samples = pi1_samples * mu1_nonzero
+    mean_ir2_samples = pi2_samples * mu2_nonzero
+    
+    # logit差作为beta
+    m1_clip = np.clip(mean_ir1_samples, 1e-6, 1 - 1e-6)
+    m2_clip = np.clip(mean_ir2_samples, 1e-6, 1 - 1e-6)
+    logit_diff = (np.log(m1_clip / (1 - m1_clip)) -
+                  np.log(m2_clip / (1 - m2_clip)))
+    
+    beta_est = np.mean(logit_diff)
+    se_est = np.std(logit_diff, ddof=1)
+    
+    return {
+        'bf_total': bf_total,
+        'bf_zero': bf_zero,
+        'bf_intensity': bf_intensity,
+        'beta': beta_est,
+        'se': se_est,
+    }
+
+def bayesian_irqtl_single_snp(row, mcmc_samples=5000, random_seed=42):
+    """
+    基于两层零膨胀Beta模型的贝叶斯irQTL分析
+    
+    第一层(零膨胀层): A1/A2两组中IR>0的比例是否不同 -> BF_zero
+    第二层(强度层): IR>0条件下,两组的IR分布是否不同 -> BF_intensity
+    总BF: BF_total = BF_zero * BF_intensity
+    
+    效应量: 整体IR均值的后验logit差 (A1 - A2),与m6A-QTL方向一致
+    """
     # 数据解析
     try:
         A1_ir = ast.literal_eval(row['A1_IR']) if isinstance(row['A1_IR'], str) else row['A1_IR']
@@ -136,90 +298,43 @@ def bayesian_irqtl_single_snp(row, mcmc_samples=2000, random_seed=42):
     A1_ir = A1_ir[np.isfinite(A1_ir) & (A1_ir >= 0) & (A1_ir <= 1)]
     A2_ir = A2_ir[np.isfinite(A2_ir) & (A2_ir >= 0) & (A2_ir <= 1)]
     
-    if len(A1_ir) < 5 or len(A2_ir) < 5:
+    if len(A1_ir) < 2 or len(A2_ir) < 2:
+        print(f"  跳过 {row.get('SNP', '?')}: A1={len(A1_ir)} reads, A2={len(A2_ir)} reads")
         return None
     
-    # 检查：如果合并数据90%以上都是0，跳过
-    combined_all = np.concatenate([A1_ir, A2_ir])
-    if np.mean(combined_all == 0) > 0.9:
-        return None
+    # 贝叶斯部分: 两层零膨胀Beta BF + 后验效应量
+    bayes_res = _compute_zero_inflated_beta_bf(
+        A1_ir, A2_ir, n_mc=mcmc_samples, random_seed=random_seed
+    )
     
-    n1, n2 = len(A1_ir), len(A2_ir)
-    m1, m2 = np.mean(A1_ir), np.mean(A2_ir)
-    
-    # KS统计量
-    observed_ks, _ = stats.ks_2samp(A1_ir, A2_ir)
-    
-    # 贝叶斯排列检验
-    combined = np.concatenate([A1_ir, A2_ir])
-    n_perm = mcmc_samples
-    perm_ks = np.zeros(n_perm)
-    
-    for i in range(n_perm):
-        np.random.shuffle(combined)
-        perm_A1 = combined[:n1]
-        perm_A2 = combined[n1:]
-        perm_ks[i], _ = stats.ks_2samp(perm_A1, perm_A2)
-    
-    # 计算BF
-    prob_h0 = np.mean(perm_ks >= observed_ks)
-    prob_h0 = np.clip(prob_h0, 0.001, 0.999)
-    
-    posterior_odds = (1 - prob_h0) / prob_h0
-    bf = posterior_odds  # prior_odds = 1
-    bf = min(bf, 1000)
-    
-    # 效应量：均值差异的logit变换
-    m1_clip = np.clip(m1, 1e-6, 1 - 1e-6)
-    m2_clip = np.clip(m2, 1e-6, 1 - 1e-6)
-    beta_est = np.log(m1_clip / (1 - m1_clip)) - np.log(m2_clip / (1 - m2_clip))
-    
-    # SE (delta method for logit difference)
-    v1, v2 = np.var(A1_ir, ddof=1), np.var(A2_ir, ddof=1)
-    se1 = np.sqrt(v1 / n1) / (m1_clip * (1 - m1_clip)) if m1_clip > 0 and m1_clip < 1 else 0
-    se2 = np.sqrt(v2 / n2) / (m2_clip * (1 - m2_clip)) if m2_clip > 0 and m2_clip < 1 else 0
-    se_est = np.sqrt(se1**2 + se2**2)
-    
-    # 频率派参考
+    # 频率派部分: Mann-Whitney U 双尾
     try:
-        _, p_welch = stats.ttest_ind(A1_ir, A2_ir, equal_var=False)
         _, p_mw = stats.mannwhitneyu(A1_ir, A2_ir, alternative='two-sided')
-        _, p_ks = stats.ks_2samp(A1_ir, A2_ir)
-    except:
-        p_welch, p_mw, p_ks = 1.0, 1.0, 1.0
-
+    except ValueError:
+        # 两组完全相同时MW会报错,赋p=1
+        p_mw = 1.0
+    
     return {
-        'beta': round(beta_est, 4),
-        'SE': round(se_est, 4),
-        'KS_stat': round(observed_ks, 4),
-        'bayes_factor': round(bf, 2),
-        'posterior_prob': round(prob_h0, 4),
-        'p_welch': round(p_welch, 6),
-        'p_mw': round(p_mw, 6),
-        'p_ks': round(p_ks, 6)
+        'beta': bayes_res['beta'],
+        'SE': bayes_res['se'],
+        'bayes_factor': bayes_res['bf_total'],
+        'BF_zero': bayes_res['bf_zero'],
+        'BF_intensity': bayes_res['bf_intensity'],
+        'MW_pvalue': p_mw,
     }
 
 def process_all_irqtl_data(haplotype_df, min_coverage, mcmc_samples, random_seed=42):
     """
-    遍历所有SNP进行贝叶斯内含子滞留率QTL分析
-    
-    参数:
-        haplotype_df: 包含SNP信息和内含子滞留率的DataFrame
-        min_coverage: 最小总覆盖度阈值
-        mcmc_samples: MCMC采样数
-        random_seed: 随机种子基数
-        
-    返回:
-        DataFrame: 包含所有SNP的分析结果
+    遍历所有SNP进行两层零膨胀Beta贝叶斯irQTL分析
     """
-    print(f"开始贝叶斯内含子滞留率QTL分析...")
+    print(f"开始贝叶斯irQTL分析...")
     print(f"参数: min_coverage={min_coverage}, mcmc_samples={mcmc_samples}")
     
     # ===== 1. 数据质控 =====
     print(f"\n步骤1: 数据质控...")
     
     def count_valid_ir(ir_list):
-        """计算有效内含子滞留率数量"""
+        """有效IR值: 0 <= ir <= 1 且非NaN"""
         if isinstance(ir_list, str):
             try:
                 ir_list = ast.literal_eval(ir_list)
@@ -228,15 +343,13 @@ def process_all_irqtl_data(haplotype_df, min_coverage, mcmc_samples, random_seed
         if not isinstance(ir_list, (list, np.ndarray)):
             return 0
         ir_arr = np.array(ir_list)
-        # 有效值：0 <= ir < 1 且非NaN
-        return np.sum(np.isfinite(ir_arr) & (ir_arr >= 0) & (ir_arr < 1))
+        return np.sum(np.isfinite(ir_arr) & (ir_arr >= 0) & (ir_arr <= 1))
     
     haplotype_df = haplotype_df.copy()
     haplotype_df['_n_A1'] = haplotype_df['A1_IR'].apply(count_valid_ir)
     haplotype_df['_n_A2'] = haplotype_df['A2_IR'].apply(count_valid_ir)
     haplotype_df['_total_cov'] = haplotype_df['_n_A1'] + haplotype_df['_n_A2']
     
-    # 过滤
     filtered_df = haplotype_df[haplotype_df['_total_cov'] >= min_coverage].copy()
     filtered_df = filtered_df.reset_index(drop=True)
     
@@ -247,14 +360,12 @@ def process_all_irqtl_data(haplotype_df, min_coverage, mcmc_samples, random_seed
         print("警告: 没有SNP通过质控")
         return None
     
-    # 清理临时列
     filtered_df = filtered_df.drop(columns=['_n_A1', '_n_A2', '_total_cov'])
     
     # ===== 2. 遍历分析 =====
     print(f"\n步骤2: 贝叶斯分析...")
     results = []
-    n_success = 0
-    n_fail = 0
+    n_success, n_fail = 0, 0
     
     for idx, row in filtered_df.iterrows():
         if (idx + 1) % 100 == 0 or idx == 0:
@@ -290,11 +401,10 @@ def process_all_irqtl_data(haplotype_df, min_coverage, mcmc_samples, random_seed
         print("错误: 所有SNP分析都失败")
         return None
     
-    results_df = pd.DataFrame(results)
-    return results_df
+    return pd.DataFrame(results)
 
 
-if __name__ == "__main__":
+def main(args=None):
     parser = argparse.ArgumentParser(
         description="Nanopore direct RNA data call irQTL(QTLs related to intron retention rate)."
     )
@@ -331,9 +441,9 @@ if __name__ == "__main__":
         "--mcmc_samples",
         type=int,
         default=2000,
-        help="MCMC采样数(default=2000)",
+        help="蒙特卡洛采样数(default=2000)",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(args)
 
     output_path = (
         f"{args.outdirpre}_intronretention_haplotype_{args.chrom}_{args.strand}_tmp.csv"
@@ -411,7 +521,13 @@ if __name__ == "__main__":
             print(
                 f"{args.chrom} {args.strand}中的SNP没有足够的read覆盖度，无法进行统计"
             )
-            exit()
+            return
         df = df.reset_index(drop=True)
+        df = df.drop(columns=["A1_IR", "A2_IR"], errors="ignore")
         df.to_csv(output_path, index=None)
         print(f"{output_path}已保存")
+        return df
+
+
+if __name__ == "__main__":
+    main()
