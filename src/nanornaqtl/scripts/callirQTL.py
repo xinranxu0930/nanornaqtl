@@ -187,15 +187,33 @@ def _compute_zero_inflated_beta_bf(A1_ir, A2_ir, n_mc=5000, random_seed=42):
     n2_nonzero = n2 - n2_zero
     
     # ===== 第一层: 零膨胀层 BF (Beta-Binomial 解析) =====
-    # H0: 两组共享同一个 pi (mature比例)
+    # H0: 两组共享同一个 pi
     # H1: 两组各有独立的 pi
-    log_marg_h0_zero = _log_beta_binomial_marginal(
-        n1_zero + n2_zero, n1 + n2, 1.0, 1.0
+
+    # H0: A1和A2共享同一个零比例
+    log_marg_h0_zero = (
+        betaln(
+            n1_zero + n2_zero + 1.0,
+            n1_nonzero + n2_nonzero + 1.0
+        )
+        - betaln(1.0, 1.0)
     )
+
+    # H1: A1和A2分别具有自己的零比例
     log_marg_h1_zero = (
-        _log_beta_binomial_marginal(n1_zero, n1, 1.0, 1.0) +
-        _log_beta_binomial_marginal(n2_zero, n2, 1.0, 1.0)
+        betaln(
+            n1_zero + 1.0,
+            n1_nonzero + 1.0
+        )
+        - betaln(1.0, 1.0)
+        +
+        betaln(
+            n2_zero + 1.0,
+            n2_nonzero + 1.0
+        )
+        - betaln(1.0, 1.0)
     )
+
     log_bf_zero = log_marg_h1_zero - log_marg_h0_zero
     bf_zero = np.exp(np.clip(log_bf_zero, -50, 50))
     
@@ -204,7 +222,7 @@ def _compute_zero_inflated_beta_bf(A1_ir, A2_ir, n_mc=5000, random_seed=42):
     A1_nz = A1_ir[A1_ir > 0]
     A2_nz = A2_ir[A2_ir > 0]
     
-    if (n1_nonzero + n2_nonzero) < 3 or n1_nonzero == 0 or n2_nonzero == 0:
+    if n1_nonzero < 2 or n2_nonzero < 2:
         bf_intensity = 1.0
         log_bf_intensity = 0.0
     else:
@@ -222,58 +240,50 @@ def _compute_zero_inflated_beta_bf(A1_ir, A2_ir, n_mc=5000, random_seed=42):
         log_bf_intensity = log_marg_h1_int - log_marg_h0_int
         bf_intensity = np.exp(np.clip(log_bf_intensity, -50, 50))
     
-    # ===== 总 BF =====
-    bf_total = bf_zero * bf_intensity
-    bf_total = min(bf_total, 1e10)  # 数值上限,避免inf
-    
-    # ===== 效应量: 后验整体IR均值的logit差 (A1 - A2) =====
-    # pi 后验 ~ Beta(1+n_nonzero, 1+n_zero) (注: pi=触发IR的概率,即非零比例)
+    # ===== 零膨胀层效应量: logit(π1) − logit(π2),π=非零比例 =====
     pi1_samples = rng.beta(1 + n1_nonzero, 1 + n1_zero, n_mc)
     pi2_samples = rng.beta(1 + n2_nonzero, 1 + n2_zero, n_mc)
-    
-    # 强度层后验: 用矩估计+拉普拉斯近似采样,样本量足够时近似为正态
-    # 简化: 样本足够时直接从经验分布的Beta矩估计采样
+    pi1_c = np.clip(pi1_samples, 1e-6, 1 - 1e-6)
+    pi2_c = np.clip(pi2_samples, 1e-6, 1 - 1e-6)
+    logit_diff_zero = (np.log(pi1_c / (1 - pi1_c)) -
+                       np.log(pi2_c / (1 - pi2_c)))
+    beta_zero = np.mean(logit_diff_zero)
+    se_zero = np.std(logit_diff_zero, ddof=1)
+
+    # ===== 强度层效应量: logit(μ1) − logit(μ2),μ=非零read的IR均值 =====
+    # 仅当两组各自非零read >= 2时才可估计,否则该层效应无意义,置NaN
     def _sample_beta_mean_posterior(ir_nonzero, n_samples, rng):
-        if len(ir_nonzero) < 2:
-            # fallback: 用先验Beta(1,1) -> mean=0.5
-            return rng.uniform(0.01, 0.99, n_samples)
         m = np.mean(ir_nonzero)
         v = np.var(ir_nonzero, ddof=1)
-        # 矩估计 alpha, beta
         if v >= m * (1 - m) or v <= 0:
-            v = m * (1 - m) * 0.5  # 安全兜底
+            v = m * (1 - m) * 0.5
         common = m * (1 - m) / v - 1
         a_hat = max(m * common, 0.5)
         b_hat = max((1 - m) * common, 0.5)
-        # 后验近似为 Beta(a_hat*n, b_hat*n) 的均值采样
-        n = len(ir_nonzero)
-        # Beta均值的后验近似: 用Beta(sum_x*scale, sum_1mx*scale)采样近似
         sum_x = np.sum(ir_nonzero)
         sum_1mx = np.sum(1 - ir_nonzero)
         return rng.beta(sum_x + a_hat, sum_1mx + b_hat, n_samples)
-    
-    mu1_nonzero = _sample_beta_mean_posterior(A1_nz, n_mc, rng) if n1_nonzero >= 2 else np.full(n_mc, np.mean(A1_nz) if n1_nonzero > 0 else 0.5)
-    mu2_nonzero = _sample_beta_mean_posterior(A2_nz, n_mc, rng) if n2_nonzero >= 2 else np.full(n_mc, np.mean(A2_nz) if n2_nonzero > 0 else 0.5)
-    
-    # 整体IR均值 = pi * mu_nonzero
-    mean_ir1_samples = pi1_samples * mu1_nonzero
-    mean_ir2_samples = pi2_samples * mu2_nonzero
-    
-    # logit差作为beta
-    m1_clip = np.clip(mean_ir1_samples, 1e-6, 1 - 1e-6)
-    m2_clip = np.clip(mean_ir2_samples, 1e-6, 1 - 1e-6)
-    logit_diff = (np.log(m1_clip / (1 - m1_clip)) -
-                  np.log(m2_clip / (1 - m2_clip)))
-    
-    beta_est = np.mean(logit_diff)
-    se_est = np.std(logit_diff, ddof=1)
-    
+
+    if n1_nonzero >= 2 and n2_nonzero >= 2:
+        mu1_samples = _sample_beta_mean_posterior(A1_nz, n_mc, rng)
+        mu2_samples = _sample_beta_mean_posterior(A2_nz, n_mc, rng)
+        mu1_c = np.clip(mu1_samples, 1e-6, 1 - 1e-6)
+        mu2_c = np.clip(mu2_samples, 1e-6, 1 - 1e-6)
+        logit_diff_int = (np.log(mu1_c / (1 - mu1_c)) -
+                          np.log(mu2_c / (1 - mu2_c)))
+        beta_int = np.mean(logit_diff_int)
+        se_int = np.std(logit_diff_int, ddof=1)
+    else:
+        beta_int = np.nan
+        se_int = np.nan
+
     return {
-        'bf_total': bf_total,
         'bf_zero': bf_zero,
         'bf_intensity': bf_intensity,
-        'beta': beta_est,
-        'se': se_est,
+        'beta_zero': beta_zero,
+        'se_zero': se_zero,
+        'beta_int': beta_int,
+        'se_int': se_int,
     }
 
 def bayesian_irqtl_single_snp(row, mcmc_samples=5000, random_seed=42):
@@ -315,11 +325,12 @@ def bayesian_irqtl_single_snp(row, mcmc_samples=5000, random_seed=42):
         p_mw = 1.0
     
     return {
-        'beta': bayes_res['beta'],
-        'SE': bayes_res['se'],
-        'bayes_factor': bayes_res['bf_total'],
         'BF_zero': bayes_res['bf_zero'],
+        'beta_zero': bayes_res['beta_zero'],
+        'SE_zero': bayes_res['se_zero'],
         'BF_intensity': bayes_res['bf_intensity'],
+        'beta_int': bayes_res['beta_int'],
+        'SE_int': bayes_res['se_int'],
         'MW_pvalue': p_mw,
     }
 
@@ -523,7 +534,7 @@ def main(args=None):
             )
             return
         df = df.reset_index(drop=True)
-        df = df.drop(columns=["A1_IR", "A2_IR"], errors="ignore")
+        # df = df.drop(columns=["A1_IR", "A2_IR"], errors="ignore")
         df.to_csv(output_path, index=None)
         print(f"{output_path}已保存")
         return df

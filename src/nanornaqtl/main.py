@@ -16,6 +16,7 @@ from nanornaqtl.scripts import parallelModqtlProcessor
 from nanornaqtl.scripts import parallelPlQTLProcessor
 from nanornaqtl.scripts import parallel_iu_3au_qtlProcessor
 from nanornaqtl.scripts import parallelirqtlProcessor
+from nanornaqtl.scripts import getIR2
 
 def setup_logging(output_dir, prefix):
     """
@@ -485,16 +486,13 @@ def run_polyA_analysis(args, output_dir, logger):
 def run_intron_retention_analysis(args, output_dir, logger):
     """运行内含子滞留率分析"""
 
-    bam_path = os.path.abspath(args.bam)
-
     ir_args = [
-        "-g", os.path.abspath(args.gtf),
-        "-b", bam_path,
+        "-a", os.path.abspath(args.assignments),
         "-o", output_dir,
         "-p", args.prefix,
     ]
     run_command_func(
-        getIntronRetention.main, ir_args,
+        getIR2.main, ir_args,
         description="分析内含子滞留率",
         working_dir=output_dir, logger=logger
     )
@@ -965,10 +963,14 @@ def main():
     parser_ir = pheno_subparsers.add_parser(
         "intron_retention",
         help="内含子滞留率分析",
-        description="nanornaqtl pheno intron_retention: 分析转录本中内含子的滞留程度",
+        description="nanornaqtl pheno intron_retention: 基于IsoQuant输出分析转录本中内含子的滞留程度",
     )
-    add_common_args(parser_ir)
-    parser_ir.add_argument("-g", "--gtf", required=True, help="基因注释GTF文件路径")
+    parser_ir.add_argument("-p", "--prefix", required=True, help="输出文件前缀名")
+    parser_ir.add_argument("-o", "--output_dir", required=True, help="输出目录路径")
+    parser_ir.add_argument(
+        "-a", "--assignments", required=True,
+        help="IsoQuant输出的OUT.read_assignments.tsv文件路径"
+    )
     parser_ir.set_defaults(func=run_pheno_workflow)
 
     # ---- 定义 "qtl" 子命令 ----

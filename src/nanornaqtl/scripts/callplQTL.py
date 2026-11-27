@@ -395,7 +395,7 @@ def main(args=None):
             )
             exit()
         df = df.reset_index(drop=True)
-        df = df.drop(columns=["A1_len", "A2_len"], errors="ignore")
+        # df = df.drop(columns=["A1_len", "A2_len"], errors="ignore")
         df.to_csv(output_path, index=None)
         print(f"{output_path}已保存")
 
